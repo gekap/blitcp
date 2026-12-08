@@ -190,7 +190,8 @@ hints  = true          # false leaves hints out of the notes
 The environment variable `BLITCP_UI` (`lines`, `dashboard`, `quiet`)
 overrides the file, and `--ui` overrides both; an unknown key or value is
 one warning line and is ignored. `--no-color` (or `NO_COLOR`) draws it
-without colours.
+without colours — and, since 4.4.0, takes the colour out of the rest of
+the output too, wherever it is printed.
 
 CLI: `--ui {lines,dashboard}`, `--no-color`
 
@@ -603,6 +604,8 @@ blitcp.py creds <sub> [NAME] [FILE]
 **Encryption is offered by default** when a new credentials file is first created — secrets are not written in plaintext unless you decline. The passphrase comes from the `BLITCP_CREDS_PASSPHRASE` environment variable, or from a hidden interactive prompt.
 
 > **Passphrase via environment variable:** set `BLITCP_CREDS_PASSPHRASE` to unlock an encrypted file non-interactively (scripts, cron). On Linux this value is readable from `/proc/<pid>/environ` by same-UID processes, so prefer the hidden prompt on shared/multi-user hosts.
+>
+> **The desktop app reads the same variable.** With `BLITCP_CREDS_PASSPHRASE` set, the app opens the vault at startup without asking — exactly as the CLI does, and for the same reason: every command line it builds can already read it. If the value does not open that file, the app asks in a dialog rather than failing quietly; it has no terminal to prompt on. Whichever way it was given, the passphrase reaches the engine in its environment and never on a command line.
 
 The `lock`/`unlock` subcommands need root for `chattr`-style immutability. Use `--use-sudo` to have the command re-exec itself under `sudo`:
 

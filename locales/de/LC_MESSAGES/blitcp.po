@@ -2019,6 +2019,15 @@ msgstr "{n} auf dem entfernten Host kopiert (er nahm keinen Hardlink an)"
 msgid "{opt} goes with --dest."
 msgstr "{opt} gehört zu --dest."
 
+msgid "the hash cache at {p} is unreadable: {why}"
+msgstr "der Hash-Cache unter {p} ist nicht lesbar: {why}"
+
+msgid "{n} file(s) at {dest} are not in the manifest"
+msgstr "{n} Datei(en) in {dest} stehen nicht im Manifest"
+
+msgid "{file} line {n}"
+msgstr "{file} Zeile {n}"
+
 msgid "Note: no deduplication for {dest}: {why}"
 msgstr "Hinweis: keine Deduplizierung für {dest}: {why}"
 
@@ -3131,8 +3140,8 @@ msgstr "Ziel wird synchronisiert…"
 msgid "TO"
 msgstr "NACH"
 
-msgid "The dashboard without colours (as NO_COLOR)."
-msgstr "Das Dashboard ohne Farben (wie NO_COLOR)."
+msgid "No colour anywhere in the output, as the NO_COLOR variable does it."
+msgstr "Keine Farben in der gesamten Ausgabe, wie es die Variable NO_COLOR macht."
 
 msgid "all the time"
 msgstr "die ganze Zeit"
@@ -3617,3 +3626,9 @@ msgstr "--ui dashboard braucht blitcp_dashboard.py neben blitcp.py — holen mit
 
 msgid "Write an ASC MHL generation (ascmhl/ and blitcp.xxh128) at each destination whose check found no fault, from the hashes this run already has (a local source, xxh128). What is skipped is decided as without it. Check a destination later, without the source, with --verify-manifest DEST."
 msgstr "Schreibt eine ASC-MHL-Generation (ascmhl/ und blitcp.xxh128) an jedes Ziel, dessen Prüfung bestanden wurde, aus den Hashes, die dieser Lauf schon hat (eine lokale Quelle, xxh128). Was übersprungen wird, entscheidet sich wie ohne die Option. Ein Ziel später ohne die Quelle prüfen: --verify-manifest DEST."
+
+msgid "! Verified the {n} of {a} {noun} that arrived{where} — {m} did not: this is not a complete copy"
+msgstr "! Von {a} {noun} sind {n} angekommen und geprüft{where} — {m} nicht: das ist keine vollständige Kopie"
+
+msgid "! The {n} of {a} {noun} that arrived{where} are present, sizes match — content not compared; {m} did not arrive: this is not a complete copy"
+msgstr "! Von {a} {noun} sind {n} angekommen{where}, vorhanden, Größen stimmen — Inhalt nicht verglichen; {m} sind nicht angekommen: das ist keine vollständige Kopie"

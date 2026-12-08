@@ -2019,6 +2019,15 @@ msgstr "{n} 個はリモートホスト上でコピーしました (ハードリ
 msgid "{opt} goes with --dest."
 msgstr "{opt} は --dest と一緒に使います。"
 
+msgid "the hash cache at {p} is unreadable: {why}"
+msgstr "{p} のハッシュキャッシュを読み取れません: {why}"
+
+msgid "{n} file(s) at {dest} are not in the manifest"
+msgstr "{dest} にある {n} 個のファイルはマニフェストに含まれていません"
+
+msgid "{file} line {n}"
+msgstr "{file} {n} 行目"
+
 msgid "Note: no deduplication for {dest}: {why}"
 msgstr "注: {dest} では重複排除を行いません: {why}"
 
@@ -3129,8 +3138,8 @@ msgstr "宛先を同期中…"
 msgid "TO"
 msgstr "先"
 
-msgid "The dashboard without colours (as NO_COLOR)."
-msgstr "色なしのダッシュボード（NO_COLOR と同じ）。"
+msgid "No colour anywhere in the output, as the NO_COLOR variable does it."
+msgstr "出力全体で色を使いません（NO_COLOR 変数と同じ）。"
 
 msgid "all the time"
 msgstr "常に"
@@ -3615,3 +3624,9 @@ msgstr "--ui dashboard には blitcp.py と同じ場所に blitcp_dashboard.py �
 
 msgid "Write an ASC MHL generation (ascmhl/ and blitcp.xxh128) at each destination whose check found no fault, from the hashes this run already has (a local source, xxh128). What is skipped is decided as without it. Check a destination later, without the source, with --verify-manifest DEST."
 msgstr "検証に合格した各コピー先に、この実行がすでに持つハッシュ（ローカルのコピー元、xxh128）から ASC MHL の世代（ascmhl/ と blitcp.xxh128）を書き込みます。スキップの判定はこのオプションなしと同じです。後でコピー元なしでコピー先を確認するには --verify-manifest DEST。"
+
+msgid "! Verified the {n} of {a} {noun} that arrived{where} — {m} did not: this is not a complete copy"
+msgstr "! 到着した {a} {noun} のうち {n} を検証しました{where} — {m} は到着せず: これは完全なコピーではありません"
+
+msgid "! The {n} of {a} {noun} that arrived{where} are present, sizes match — content not compared; {m} did not arrive: this is not a complete copy"
+msgstr "! 到着した {a} {noun} のうち {n} は存在しサイズも一致します{where} — 内容は未比較。{m} は到着せず: これは完全なコピーではありません"

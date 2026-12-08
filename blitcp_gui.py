@@ -96,7 +96,7 @@ _ensure_std_streams()
 # (_download_core). Nothing else reads it: with the engine loaded, GUI_VERSION
 # below is the engine's own __version__. Bump together with blitcp.py's
 # __version__ on release — uat_gui GUI-VER-1 and the auditor fail otherwise.
-_GUI_PIN = "4.4.0"
+_GUI_PIN = "4.4.1"
 GUI_REPO = "gekap/blitcp"
 # Shown only on the Settings version card, which the user opened on
 # purpose. Static URL — nothing is fetched, nothing is tracked.
@@ -2425,6 +2425,15 @@ class BlitcpGUI(QWidget):
         self.creds_path = fc.default_credentials_path() if FC_OK else None
         self.creds_encrypted = False     # file on disk is AES-256-GCM
         self.creds_loaded = False        # real entries are in self.conns
+        # Asked for the passphrase this action and not given one. One
+        # question per Start, shared by everything that would ask: the
+        # vault's passphrase opens EVERY saved connection, so there is
+        # never a second thing to ask about.
+        self._vault_refused = False
+        # Set by run_transfer when it has already asked, for the fan-out it
+        # then tail-calls: without it the fan-out opened the questions
+        # again and one Start put the SAME passphrase dialog up twice.
+        self._vault_asked = False
         self.creds_pw = None             # cached passphrase (bytes) once unlocked
         self.creds_tamper = False        # file bound to a different blitcp.py
 
@@ -2502,20 +2511,49 @@ class BlitcpGUI(QWidget):
         saying it to the caller (one line, not two)."""
         if not FC_OK or self.creds_loaded or not self.creds_encrypted:
             return None
-        dlg = PasswordDialog(
-            self, _tr("Unlock credentials.json"), "", _tr("Enter passphrase"))
-        if not dlg.exec():
-            return ""
-        pw = dlg.input.text().encode("utf-8")
-        why = None
-        try:
-            raw = open(self.creds_path, "rb").read()
-            conns, _ = fc.decrypt_conns(raw, pw)
-        except SystemExit as e:
-            why = str(e).replace("Error: ", "").split(",")[0]
-        except Exception as e:
-            why = _tr("Could not read credentials:") + " " + str(e).splitlines()[0]
-        if why is not None:
+        pw, from_env = None, False
+        if fc._have_creds_passphrase():
+            # blitcp opens this very file from BLITCP_CREDS_PASSPHRASE
+            # without a word (_creds_passphrase), so every command line the
+            # app builds can read it while the window cannot. Asking the
+            # user again for a secret this process already holds is how a
+            # destination naming a saved connection ended up prompting for
+            # an SSH password (md:gui-presets, 2026-12-06).
+            try:
+                pw = bytes(fc._creds_passphrase())
+                from_env = True
+            except (SystemExit, Exception):
+                pw = None
+        while True:
+            if not pw:
+                dlg = PasswordDialog(
+                    self, _tr("Unlock credentials.json"), "",
+                    _tr("Enter passphrase"))
+                if not dlg.exec():
+                    return ""
+                pw = dlg.input.text().encode("utf-8")
+            why = None
+            try:
+                raw = open(self.creds_path, "rb").read()
+                conns, _ = fc.decrypt_conns(raw, pw)
+            except SystemExit as e:
+                why = str(e).replace("Error: ", "").split(",")[0]
+            except Exception as e:
+                why = _tr("Could not read credentials:") + " " + \
+                    str(e).splitlines()[0]
+            if why is None:
+                break
+            if from_env:
+                # A passphrase IS in the environment and it is not this
+                # file's. Having one is not the same as having the right
+                # one — so ask the only party who can know, instead of
+                # reporting a failure nobody was given the chance to fix.
+                # Measured in md:gui-locked (2026-12-07): the app's own
+                # environment held another vault's passphrase, the unlock
+                # failed silently, and the destination fell through to a
+                # per-host "SSH password" prompt.
+                pw, from_env = None, False
+                continue
             if toast:
                 self.show_toast(why)
             return why
@@ -4190,6 +4228,24 @@ class BlitcpGUI(QWidget):
         destination. What --dest does not take is said here, before any
         process starts. A preview (dry) runs the engine's --dry-run: its
         plan is in the log; no destination rows, nothing is written."""
+        # A Start entered here directly — the window's own button goes
+        # through run_transfer, which has asked already and says so — opens
+        # this run's questions HERE, before a flag is built: one question
+        # per Start, at the start. One run asks once; the next asks again.
+        # Its refusal does not stop a fan-out by itself: _vault_for_run
+        # returns None while one destination needs nothing, and the engine
+        # leaves the locked ones out with their own lines.
+        if not self._vault_asked:
+            self._vault_refused = False
+            _why_vault = self._vault_for_run(
+                [self.dest_type]
+                + [d.get("t", "Local") for d in self.extra_dests
+                   if (d.get("p") or "").strip()],
+                src_kinds=[x["t"] for x in self.sources
+                           if (x.get("p") or "").strip()])
+            if _why_vault:
+                return self._refuse_start(_why_vault)
+        self._vault_asked = False
         refused = [label for label, on in (
             ("--use-sudo", self.flag_opts["--use-sudo"].property("active")),
             ("dedup existing",
@@ -4239,9 +4295,21 @@ class BlitcpGUI(QWidget):
         if len(ssh_dests) == 1:
             r = self._ssh_auth_flags(ssh_dests[0]["p"], "dst")
             if r is None:
-                return
-            ssh_extra += r[0]
-            ssh_env.update(r[1])
+                # Refused the password for THIS destination. It is the
+                # engine's to leave out — it signs in to each destination
+                # on its own and names the one it cannot, writing the rest
+                # — so the run goes on and the destination stays on the
+                # command line, which is how the result can name it. A
+                # bare return here abandoned the local destinations too,
+                # without a word (md:gui-locked, 2026-12-06). This asks
+                # only when there is exactly ONE SSH destination, so
+                # something that is not it is always in the run.
+                self.show_toast(_tr(
+                    "{dest}: no password given — the run goes on without "
+                    "it").format(dest=ssh_dests[0]["p"]))
+            else:
+                ssh_extra += r[0]
+                ssh_env.update(r[1])
         if len(live) == 1 and live[0]["t"] == "SSH":
             r = self._ssh_auth_flags(sources[0], "src")
             if r is None:
@@ -4309,7 +4377,7 @@ class BlitcpGUI(QWidget):
             self._askpass_dir = None
             shutil.rmtree(d, ignore_errors=True)
 
-    def _vault_for_run(self, kinds):
+    def _vault_for_run(self, kinds, src_kinds=()):
         """The engine reads credentials.json for every endpoint that is not
         local — a saved name, or a raw host a saved connection may match —
         in its probe and in its copy. A locked vault is opened here, with
@@ -4317,15 +4385,30 @@ class BlitcpGUI(QWidget):
         the passphrase from _start_engine. None when the run may start, else
         its one line: the unlock's own ("wrong passphrase"), or, cancelled,
         that the run needs the saved connections."""
+        self._vault_refused = False          # a fresh Start asks again
         if not (self.creds_encrypted and not self.creds_loaded):
             return None
-        if all(k == "Local" for k in kinds):
+        if all(k == "Local" for k in list(kinds) + list(src_kinds)):
             return None
         why = self.unlock_credentials(toast=False)
         if self.creds_loaded:
             return None
-        return why or _tr(
+        # Asked and still shut. Nothing else in this run asks again: the
+        # passphrase was the question, and it was declined.
+        self._vault_refused = True
+        locked = why or _tr(
             "The saved connections are locked — the run needs them")
+        # Dismissed, and the vault stays shut. A destination that needs it
+        # is the engine's to leave out — it resolves each one on its own
+        # and names the one it cannot open, writing the rest — so one
+        # destination that needs nothing is enough for the run to start.
+        # Refusing here abandoned the local destinations too and never
+        # named the locked one (md:gui-locked, 2026-12-06).
+        if any(k != "Local" for k in src_kinds):
+            return locked        # nothing to read: nothing to do
+        if any(k == "Local" for k in kinds):
+            return None
+        return locked
 
     def _saved_ssh_flags(self, path, which="dst"):
         """A raw user@host:path matched to its saved SSH connection: the
@@ -4371,6 +4454,18 @@ class BlitcpGUI(QWidget):
                 extra.append("--ssh-no-sftp")
         return extra, env
 
+    def _saved_ssh_name(self, path):
+        """The saved SSH connection a "name:/path" destination names, or
+        None — for "user@host:/path", for a name nobody saved, and while
+        the vault is locked and the app can see no names at all."""
+        head = (path or "").split(":", 1)[0]
+        if not head or "@" in head or "/" in head:
+            return None
+        c = self.conns.get(head)
+        if isinstance(c, dict) and c.get("type", "ssh") == "ssh":
+            return head
+        return None
+
     def _ssh_auth_flags(self, path, which):
         """SSH auth for one endpoint. which='dst'|'src'.
         Returns (extra_argv, env_dict), or None if the user cancelled.
@@ -4378,8 +4473,45 @@ class BlitcpGUI(QWidget):
         ad-hoc host gets a password prompt (leave blank to use key/agent)."""
         prefix = "--ssh-" + which
         var = "FC_SSH_" + which.upper() + "_PW"
+        # While the vault is locked the app can see NO saved connections, so
+        # every destination looks ad-hoc: "nas1:/srv/x" is read as a host
+        # called "nas1" and was asked for an SSH password — a password for
+        # that one host, where the vault's passphrase opens every saved
+        # connection at once, this one among them, and may be holding this
+        # host's key and port already. So the question here is the
+        # passphrase (owner's decision, 2026-12-07; md:gui-locked reported
+        # the old one beside the check rather than passing it).
+        #
+        # The question is asked ONCE per Start, at the start: by
+        # _vault_for_run, which every entry point calls before it builds a
+        # single flag (run_transfer, _run_fanout, run_verify_manifest,
+        # _verify_again). THIS function does not ask. It used to, lazily —
+        # and a function that builds argv must not block on a modal dialog:
+        # uat_security's s_gui_password_not_on_argv constructs the window
+        # and calls this, as any automation would, and sat on that dialog
+        # for ninety minutes with the operator's own encrypted vault behind
+        # it (2026-12-07). A vault still shut by the time the flags are
+        # built is the declined case either way: the destination goes to
+        # the engine as it stands, and the engine names the one it cannot
+        # open while writing the rest.
+        # What the window HOLDS comes first: a saved connection that
+        # matches is used whatever the file's state is — a vault that was
+        # opened, one that was never encrypted, or entries this window was
+        # handed. Only when nothing matches does the file's state decide.
         if self._match_conn("ssh", path):
             return self._saved_ssh_flags(path, which)
+        if self.creds_encrypted and not self.creds_loaded and FC_OK:
+            return [], {}
+        # A destination may NAME a saved connection ("nas1:/path") instead
+        # of spelling out user@host. _match_conn reads the head as a
+        # HOSTNAME, so a name matched nothing, the path was taken for an
+        # ad-hoc host called "nas1", and this put up "SSH password" for a
+        # connection the app was holding (md:gui-presets, 2026-12-06).
+        # There is nothing to pass for that form — the engine consults the
+        # vault for a "name:" endpoint itself (_saved_ssh_flags) — so the
+        # only thing to get right here is not asking.
+        if self._saved_ssh_name(path):
+            return [], {}
         extra, env = [], {}
         # ad-hoc host (not saved) — offer a password, blank = use key/agent
         m = re.match(r"(?:([^@]+)@)?([^:/]+):", path or "")
@@ -4419,13 +4551,14 @@ class BlitcpGUI(QWidget):
         # Before any SSH prompt: a raw user@host is matched to its saved
         # connection only once the vault is open.
         why = self._vault_for_run(
-            [s["t"] for s in self.sources if s["p"].strip()]
-            + [self.dest_type]
+            [self.dest_type]
             + [d.get("t", "Local") for d in self.extra_dests
-               if (d.get("p") or "").strip()])
+               if (d.get("p") or "").strip()],
+            src_kinds=[s["t"] for s in self.sources if s["p"].strip()])
         if why is not None:
             return self._refuse_start(why)
         if self.extra_dests:
+            self._vault_asked = True      # _vault_for_run just asked
             return self._run_fanout(dry, sources)
 
         # --use-sudo re-execs the engine under sudo, and sudo with no terminal
@@ -4945,10 +5078,27 @@ class BlitcpGUI(QWidget):
                               "recorded sizes — content not compared").format(
                 n=res.get("ok", 0))
         if res:
-            return "✗ " + _tr("Checked again: {bad} of {n} files do not "
-                              "match").format(
-                bad=len(res.get("differ") or []) + len(
-                    res.get("missing") or []), n=res.get("files", 0))
+            differ = list(res.get("differ") or [])
+            missing = list(res.get("missing") or [])
+            line = "✗ " + _tr("Checked again: {bad} of {n} files do not "
+                              "match").format(bad=len(differ) + len(missing),
+                                              n=res.get("files", 0))
+            # WHICH file, not just how many. The engine's result carries the
+            # names — the command line prints one per failure — and this
+            # line used nothing but their lengths, so the window could say
+            # that a backup had gone bad without saying where (md:gui-
+            # verify-again, 2026-12-06). Two names and a count: a row is a
+            # line or two on screen, not a list of 850.
+            named = [os.path.basename(r) for r in differ[:2]] + \
+                    [os.path.basename(r) + " " + _tr("(missing)")
+                     for r in missing[:2]]
+            named = named[:2]
+            if named:
+                rest = len(differ) + len(missing) - len(named)
+                line += ": " + ", ".join(named) + (
+                    " " + _tr("and {n} more").format(n=rest) if rest > 0
+                    else "")
+            return line
         return "✗ " + _tr("The check could not run (exit {c})").format(c=code)
 
     def _verify_again_done(self, idx, row, res, code):

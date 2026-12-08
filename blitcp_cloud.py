@@ -2175,6 +2175,27 @@ class CloudSink(Sink):
                           and int(held[k].get("size") or 0) != size)
         return {rel: x for k, (rel, x, size) in want.items() if k in held}
 
+    def list_rel(self):
+        """Every object under this destination's prefix, as rels — one
+        listing, the same call skip_candidates makes."""
+        b = self._connect()
+        head = b.join_key(self.prefix, "")
+        tick = getattr(_PREFLIGHT_PROGRESS, "tick", None)
+        try:
+            with _Ticker(tick, lambda: True):
+                held = _cloud_call(b.list_objects,
+                                   self.prefix + "/" if self.prefix else "")
+        except OSError:
+            return None
+        got = []
+        for k in held:
+            if head and not k.startswith(head):
+                continue
+            rel = k[len(head):] if head else k
+            if rel and not rel.endswith("/"):
+                got.append(rel)
+        return got
+
     # ── verification ──────────────────────────────────────────────────────
     def verify(self, rel, expected, progress_cb=None, algo=None):
         with self._lock:
@@ -2873,6 +2894,14 @@ class SMBSink(Sink):
             if d:
                 got[e.rel] = d
         return got
+
+    def list_rel(self):
+        """Every regular file under this share folder, as rels — the
+        directory-listing walk _sizes already does."""
+        try:
+            return sorted(self._sizes(self._unc()))
+        except Exception:                                   # noqa: BLE001
+            return None            # a share that will not list: say so
 
     def sweep_partials(self):
         """--resume (C19): the partials an interrupted run left in this

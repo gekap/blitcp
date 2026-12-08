@@ -896,6 +896,7 @@ class Dashboard:
         self.vlevels = {}               # k → its verification's levels
         self.dest_hist = {}             # k → (t, bytes) once a tick
         self.dest_rates = {}            # k → bytes/s delivered (delivered_rate)
+        self.dest_bytes = {}            # k → bytes delivered, this tick
         self.meter_base = {}            # k → its meter when it was given
         self._dest_kind = None
         self.stop_requested = False
@@ -1006,6 +1007,7 @@ class Dashboard:
                 if pk != self._dest_kind:
                     # A destination's rate is its phase's: none carried over.
                     self.dest_hist, self.dest_rates = {}, {}
+                    self.dest_bytes = {}
                     self._dest_kind = pk
                 if pk in ("copy", "verify") and self.rate_kind != pk:
                     self.rate_hist.clear()
@@ -1223,6 +1225,7 @@ class Dashboard:
         kind = self.phases.kind()
         if kind != self._dest_kind:
             self.dest_hist, self.dest_rates = {}, {}
+            self.dest_bytes = {}
             self._dest_kind = kind
         for k in range(1, len(self.dests) + 1):
             b = self._delivered(k, kind)
@@ -1241,6 +1244,10 @@ class Dashboard:
             while len(h) > 2 and h[0][0] < now - DEST_HORIZON:
                 h.popleft()
             self.dest_rates[k] = delivered_rate(list(h), now)
+            # This tick's count, for the row's own bar: the rate was kept
+            # and the number it came from thrown away, so the row had
+            # nothing of its own to draw (md:early-verified-dash).
+            self.dest_bytes[k] = b
 
     def limit_inputs(self):
         disks = []
@@ -1331,6 +1338,7 @@ class Dashboard:
                 "prog_kind": self.progress_kind, "pre": self.pre,
                 "rates": [r for _t, r in self.rate_hist],
                 "dest_rates": dict(self.dest_rates),
+                "dest_bytes": dict(self.dest_bytes),
                 "rate_count": self.rate_count,
                 "notes": list(self.notes), "limit": self.current_limit(),
             }
@@ -1700,6 +1708,31 @@ def dests_panel(dash, snap, w):
             with vp.lock:              # Phase 6: its own read-back
                 frac = (vp.bytes_done / vp.total_bytes if vp.total_bytes
                         else None)
+        elif snap["kind"] == "verify":
+            # Phase 6 and no meter of its own: this destination is NOT
+            # being read back yet, and `shared` is whichever one is — so
+            # the row would show another destination's progress as its own.
+            # Measured on a pty, 383 MB to two local destinations (George's
+            # report, 4.4.0): both rows read 3 %, 23 %, 57 %, 90 %, 100 %
+            # together while only destination 1 was being checked, and
+            # destination 2's bar then fell back to 28 % when its own check
+            # began. A row that has not been checked shows no bar at all.
+            #
+            frac = None
+        elif snap.get("dest_bytes", {}).get(k) is not None and prog \
+                and prog["total_bytes"]:
+            # Phase 5: its OWN bytes, the ones the engine handed it
+            # (dest_meters). One read feeds every destination, so the
+            # shared fraction is the READ's progress — and a destination
+            # behind the read showed the read's 100 % while it was still
+            # being written, then fell to its own 64 % when Phase 6 gave it
+            # a meter of its own (md:early-verified-dash, 2026-12-07). A
+            # bar that goes backwards was showing somebody else's number.
+            # 7ea1d97 fixed the Phase 6 half of this and left Phase 5 on
+            # the shared fraction, which is true of the read and not of a
+            # row. A destination with no meter keeps the shared number:
+            # that is all anybody knows about it.
+            frac = min(1.0, snap["dest_bytes"][k] / prog["total_bytes"])
         # Copied, not verified: nothing moving. Else the bytes delivered
         # to it (Phase 5) or read back from it (Phase 6) — none: "—".
         # A destination whose verification has ended (a result, or its

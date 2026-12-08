@@ -211,6 +211,16 @@ class Sink:
         """--verify-manifest: ready to look (connected); FileNotFoundError
         when the destination is not there. Nothing to do locally."""
 
+    def list_rel(self):
+        """Every regular file this destination holds, as rels with '/'
+        separators — or None when this sink cannot list one.
+
+        --verify-manifest asks for it to name what the manifest does not
+        list: without that, an exit 0 cannot tell a complete copy from one
+        with something else in it (owner, 2026-12-07). It is a listing, not
+        a stat per file."""
+        return None
+
     def probe_dirs(self, name, dirs, control):
         """The folders of `dirs` (relative) holding a file `name` — another
         destination's identity probe. `control` is this sink's own probe at

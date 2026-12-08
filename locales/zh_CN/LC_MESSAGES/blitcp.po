@@ -2019,6 +2019,15 @@ msgstr "{n} 个在远程主机上复制（不支持硬链接）"
 msgid "{opt} goes with --dest."
 msgstr "{opt} 需与 --dest 一起使用。"
 
+msgid "the hash cache at {p} is unreadable: {why}"
+msgstr "{p} 处的哈希缓存无法读取：{why}"
+
+msgid "{n} file(s) at {dest} are not in the manifest"
+msgstr "{dest} 中有 {n} 个文件不在清单中"
+
+msgid "{file} line {n}"
+msgstr "{file} 第 {n} 行"
+
 msgid "Note: no deduplication for {dest}: {why}"
 msgstr "注意：{dest} 不进行去重：{why}"
 
@@ -3128,8 +3137,8 @@ msgstr "正在同步目标…"
 msgid "TO"
 msgstr "到"
 
-msgid "The dashboard without colours (as NO_COLOR)."
-msgstr "无颜色的仪表板（同 NO_COLOR）。"
+msgid "No colour anywhere in the output, as the NO_COLOR variable does it."
+msgstr "整个输出都不使用颜色（与 NO_COLOR 变量相同）。"
 
 msgid "all the time"
 msgstr "一直"
@@ -3614,3 +3623,9 @@ msgstr "--ui dashboard 需要 blitcp.py 旁边的 blitcp_dashboard.py — 获取
 
 msgid "Write an ASC MHL generation (ascmhl/ and blitcp.xxh128) at each destination whose check found no fault, from the hashes this run already has (a local source, xxh128). What is skipped is decided as without it. Check a destination later, without the source, with --verify-manifest DEST."
 msgstr "在每个校验通过的目标处，用本次运行已有的哈希（本地源，xxh128）写入一代 ASC MHL（ascmhl/ 和 blitcp.xxh128）。跳过哪些文件的判断与不使用此选项时相同。之后不需要源即可检查某个目标：--verify-manifest DEST。"
+
+msgid "! Verified the {n} of {a} {noun} that arrived{where} — {m} did not: this is not a complete copy"
+msgstr "! {a} 个{noun}中已到达并验证 {n} 个{where} — {m} 个未到达：这不是完整的副本"
+
+msgid "! The {n} of {a} {noun} that arrived{where} are present, sizes match — content not compared; {m} did not arrive: this is not a complete copy"
+msgstr "! {a} 个{noun}中已到达的 {n} 个均存在且大小一致{where} — 内容未比较；{m} 个未到达：这不是完整的副本"

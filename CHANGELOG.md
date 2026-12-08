@@ -1,5 +1,100 @@
 # Changelog
 
+## 4.4.1 — 2026-12-07
+
+A fix release over 4.4.0: no new option, no change to the command line a
+script already runs. Every line below is something the previous release
+said or did wrongly.
+
+### Several destinations
+
+- A verdict now says whose it is: "[2] ✓ Verified: all 8 files OK" — so
+  two destinations on screen can no longer be read as both verified while
+  one is still being checked.
+- In the dashboard, a destination that is not being read back yet shows no
+  verify bar at all, instead of the bar of whichever destination IS being
+  checked; and during the copy each row's bar is the bytes that
+  destination was handed, so a slower one no longer shows the read's 100%
+  and then falls back to its own.
+- `-q` now names the files a failing destination lost, on stderr, after
+  that destination's line — with several destinations `-q` is the only
+  machine-readable report there is.
+- A destination that came from `--dests-file` is named with its line
+  (`dests.txt line 4`) wherever the run says it was left out.
+- With several destinations, the `-q` row of a failed destination now
+  carries its reason, and so does that destination's own line — "no
+  credentials file found …" instead of "left out before the copy"; the
+  reason is no longer shouted on its own above the run's header as if
+  everything had failed.
+- A locked credentials vault now leaves its own destination out and writes
+  the rest, instead of refusing the whole run before anything is written.
+- `-q` reports each destination of a web download, in the same rows as a
+  local fan-out, instead of the whole run as the single word "OK".
+- Several destinations under one folder that does not exist yet
+  (`--dest NEW/a --dest NEW/b`) no longer lose each other to the race to
+  create it; four runs in five used to drop a destination.
+- An SSH destination written out in full (`user@host:/path`) now takes the
+  port and password saved for that host, instead of going out on port 22
+  with no password.
+
+### Verification
+
+- `--verify-manifest` now names the files at the destination that the
+  manifest does not list, over a local folder, an SSH folder, a share and a
+  bucket alike — a copy with an intruder in it used to read exactly like a
+  clean one.
+- `--strict-integrity` now catches a source whose bytes changed under an
+  unchanged size and mtime even where the copy is a CoW clone (XFS
+  reflink, btrfs, APFS), by reading that source once; before, such a run
+  exited 0 saying nothing while the same run on ext4 exited 1.
+- A transfer that lost a file no longer signs off as verified: it says what
+  it checked and what is missing — "Verified the 1 of 2 objects that
+  arrived — 1 did not: this is not a complete copy".
+- `-q` no longer calls a presence-and-size check "all match": a
+  destination on a share, which keeps no checksum, now reports the level it
+  actually reached.
+- A hash cache that cannot be written no longer costs a destination its
+  verification: the cache operation waits briefly, then stands aside with
+  one note, and the copy and the verification are what they would be with
+  no cache at all.
+- A damaged hash cache no longer ends the run in a traceback: dedup is
+  turned off with one note and the copy and verification go ahead.
+
+### Desktop app
+
+- A locked vault now asks for the vault's passphrase — once per Start, at
+  the start of it — instead of asking for one host's "SSH password" per
+  destination.
+- A destination that names a saved connection (`nas1:/path`) is no longer
+  mistaken for an ad-hoc host, so it is no longer asked for a password the
+  app is already holding.
+- A `BLITCP_CREDS_PASSPHRASE` that does not open the vault now brings up
+  the passphrase dialog instead of failing silently.
+- Cancelling the passphrase dialog, or one destination's password prompt,
+  no longer abandons the whole run: every destination the run can reach is
+  copied and the others are named.
+- A failed re-check now names the files that do not match (up to two, then
+  "and N more"), instead of only counting them.
+
+### Command line
+
+- `--no-color` now turns colour off everywhere, not only in the dashboard;
+  an ordinary copy used to print the same colour escapes with the flag as
+  without.
+- `--no-progress` now turns the bar off — it was read by nothing — and
+  also stops the in-place redrawing it promised to stop, so a log file or a
+  cron mail no longer carries the overwrites as one unreadable line.
+  Redirected output gets the same treatment, as it was always meant to.
+- A pull now reports the links its dedup made: "30 total (2 copied + 28
+  linked)" and the bytes saved, instead of counting 30 copies and no links;
+  and a file it skipped as unchanged and then linked is counted once, not
+  as skipped and linked both.
+- A pull from a remote source that is not there now fails with the same
+  words and exit code as a local one, instead of "Found 0 files on remote"
+  and exit 0.
+- An elevated run now leaves `~/.blitcp_audit.jsonl` owned by the user it
+  audits, who could not read their own audit trail when root created it.
+
 ## 4.4.0 — 2026-11-26
 
 ### New

@@ -2019,6 +2019,15 @@ msgstr "{n} αντιγράφηκαν στον απομακρυσμένο υπο�
 msgid "{opt} goes with --dest."
 msgstr "Το {opt} πάει μαζί με το --dest."
 
+msgid "the hash cache at {p} is unreadable: {why}"
+msgstr "η μνήμη κατακερματισμών στο {p} δεν είναι αναγνώσιμη: {why}"
+
+msgid "{n} file(s) at {dest} are not in the manifest"
+msgstr "{n} αρχείο(α) στο {dest} δεν βρίσκονται στο manifest"
+
+msgid "{file} line {n}"
+msgstr "{file} γραμμή {n}"
+
 msgid "Note: no deduplication for {dest}: {why}"
 msgstr "Σημείωση: χωρίς αφαίρεση διπλοτύπων για το {dest}: {why}"
 
@@ -3131,8 +3140,8 @@ msgstr "Συγχρονισμός προορισμού…"
 msgid "TO"
 msgstr "ΠΡΟΣ"
 
-msgid "The dashboard without colours (as NO_COLOR)."
-msgstr "Το dashboard χωρίς χρώματα (όπως το NO_COLOR)."
+msgid "No colour anywhere in the output, as the NO_COLOR variable does it."
+msgstr "Καθόλου χρώμα σε όλη την έξοδο, όπως κάνει η μεταβλητή NO_COLOR."
 
 msgid "all the time"
 msgstr "συνεχώς"
@@ -3617,3 +3626,9 @@ msgstr "το --ui dashboard χρειάζεται το blitcp_dashboard.py δίπ
 
 msgid "Write an ASC MHL generation (ascmhl/ and blitcp.xxh128) at each destination whose check found no fault, from the hashes this run already has (a local source, xxh128). What is skipped is decided as without it. Check a destination later, without the source, with --verify-manifest DEST."
 msgstr "Γράφει μια γενιά ASC MHL (ascmhl/ και blitcp.xxh128) σε κάθε προορισμό που πέρασε τον έλεγχο, από τα hash που ήδη έχει αυτή η εκτέλεση (τοπική πηγή, xxh128). Το τι παραλείπεται αποφασίζεται όπως και χωρίς αυτό. Έλεγχος ενός προορισμού αργότερα, χωρίς την πηγή: --verify-manifest DEST."
+
+msgid "! Verified the {n} of {a} {noun} that arrived{where} — {m} did not: this is not a complete copy"
+msgstr "! Επαληθεύτηκαν τα {n} από {a} {noun} που έφτασαν{where} — {m} δεν έφτασαν: αυτό δεν είναι πλήρες αντίγραφο"
+
+msgid "! The {n} of {a} {noun} that arrived{where} are present, sizes match — content not compared; {m} did not arrive: this is not a complete copy"
+msgstr "! Τα {n} από {a} {noun} που έφτασαν{where} υπάρχουν, τα μεγέθη συμφωνούν — το περιεχόμενο δεν συγκρίθηκε· {m} δεν έφτασαν: αυτό δεν είναι πλήρες αντίγραφο"

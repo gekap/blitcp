@@ -352,7 +352,7 @@ def _sudo_user():
 # ════════════════════════════════════════════════════════════════════════════
 # VERSION
 # ════════════════════════════════════════════════════════════════════════════
-__version__ = "4.4.0"
+__version__ = "4.4.1"
 # Shown only where the user explicitly asked for it (--version, GUI
 # About/Settings). A plain static URL: no redirect, no tracking, no
 # network call of any kind is made on our side.
@@ -4255,6 +4255,36 @@ def _redact_argv(argv):
     return out
 
 
+def _audit_give_to_invoker(fd, audit_path):
+    """Make the audit log owned by the user who invoked sudo.
+
+    Only root can, and only root needs to: an unelevated run already writes
+    as its own user. The ids come from the invoking user's account, the same
+    reading _sudo_user_home() uses to place the file — never from a path or
+    anything a caller supplies."""
+    if not hasattr(os, "fchown") or not hasattr(os, "geteuid"):
+        return
+    if os.geteuid() != 0:
+        return
+    name = _sudo_user()
+    try:
+        import pwd
+        who = pwd.getpwnam(name)
+    except (KeyError, ImportError, OSError, TypeError):
+        return
+    try:
+        st = os.fstat(fd)
+    except OSError:
+        return
+    if (st.st_uid, st.st_gid) == (who.pw_uid, who.pw_gid):
+        return
+    try:
+        os.fchown(fd, who.pw_uid, who.pw_gid)
+    except OSError as e:
+        print(f"  {C.YELLOW}Audit: {audit_path} stays owned by uid "
+              f"{st.st_uid} — could not give it to {name}: {e}{C.RESET}")
+
+
 def write_sudo_audit(src_display, dst_display, summary):
     """Append a hidden, immutable audit record to ~$SUDO_USER/.blitcp_audit.jsonl
     (a pre-rename .fast_copy_audit.jsonl is never appended to: the new log's
@@ -4361,6 +4391,14 @@ def write_sudo_audit(src_display, dst_display, summary):
                 os.fchmod(fd, 0o600)
         except OSError:
             pass
+        # The log lives in the INVOKING user's home, so it is theirs. Root
+        # creating it with os.open leaves it root:root 0600 there — the one
+        # record of what was done in their name, in their own home,
+        # unreadable by them, for every run after the first. Hand it over on
+        # the fd we already checked (regular, nlink 1, O_NOFOLLOW). Tamper
+        # resistance is the immutable flag's job, set below, not the
+        # owner's: an immutable file resists its owner too.
+        _audit_give_to_invoker(fd, audit_path)
     finally:
         os.close(fd)
 
@@ -4432,6 +4470,23 @@ class C:
     # of a dozen spaces does not reach the end of a 90-column bar — which is
     # why summaries used to trail fragments like "MB/434.8 MB  26.8 MB/s".
     CLR    = "\033[K"   if _is_tty else ""
+
+
+def _color_off():
+    """Every colour off, for --no-color — the whole output, as NO_COLOR
+    does it (owner's decision, 2026-12-07; the flag used to reach the
+    dashboard's Screen and nothing else, so an ordinary copy on a terminal
+    printed the same 143 escapes with it as without).
+
+    CLR stays: erase-to-end-of-line is cursor control, not colour, and
+    NO_COLOR does not suppress it either. One place sets this, and the
+    dashboard deliberately puts the codes back for its own note parser
+    before the Screen renders them away."""
+    global _use_color
+    _use_color = False
+    for _a in ("GREEN", "YELLOW", "RED", "CYAN", "BOLD", "DIM", "RESET"):
+        setattr(C, _a, "")
+
 
 def fmt_size(n):
     for u in ("B", "KB", "MB", "GB", "TB"):
@@ -4998,14 +5053,59 @@ def _verify_result_event(total, levels, sink=None):
     return content
 
 
-def _verify_headline(total, levels, what="files", where="", sink=None):
+def _dest_prefix():
+    """"[k] " for the destination this thread is verifying, else "".
+
+    The number the rows already carry, put on the verdict itself: with
+    several destinations on screen the verdict named nobody, which is how
+    two were read as verified while one was still being checked (George,
+    4.4.0). A one-destination run has no ledger here and says it as it
+    always did.
+
+    From the thread's own ledger, not from a global: Phase 6 checks the
+    destinations at once and holds each one's output, so the line must
+    know whose it is when it is BUILT, not when it is replayed."""
+    led = getattr(_DEST_CTX, "ledger", None)
+    return "" if led is None else f"[{led.k}] "
+
+
+def _verify_headline(total, levels, what="files", where="", sink=None,
+                     missing=0, prefix=None):
     """The success line for a verifier that found nothing wrong.
 
+    prefix: None (the default) puts this destination's number in front of
+    it, as the rows do. "" is for the three callers that prefix it
+    themselves — the HTTP relay's sinks pass "[k] " of their own, and two
+    of them in one line is worse than none.
+
     "Verified" only when at least one file's bytes were compared; a run that
-    could do no more than count files and sizes says exactly that instead."""
+    could do no more than count files and sizes says exactly that instead.
+
+    missing: how many files the run was asked to place and did NOT. A
+    verifier is only ever handed what ARRIVED, so over those "all N objects
+    OK" is true and reads as a complete copy. Measured 2026-12-06
+    (cloud:midfail): two files, the transport severed under one of them on
+    the first try and all six retries, the run exits 1 and its record says
+    errors=1 — and the last line it printed was "✓ Verified: all 1 objects
+    OK". The count was not even the number of files asked for. A run that
+    lost a file may report what it checked; it may not call it all of them."""
     detail = _verify_breakdown(levels)
+    at = _dest_prefix() if prefix is None else prefix
     tail = f" {C.DIM}— {detail}{C.RESET}" if detail else ""
     content = _verify_result_event(total, levels, sink)
+    if missing > 0:
+        noun = _tr("objects") if what == "objects" else _tr("files")
+        if content:
+            head = _tr("! Verified the {n} of {a} {noun} that arrived{where} "
+                       "— {m} did not: this is not a complete copy")
+        else:
+            head = _tr("! The {n} of {a} {noun} that arrived{where} are "
+                       "present, sizes match — content not compared; {m} "
+                       "did not arrive: this is not a complete copy")
+        return (at + C.YELLOW
+                + head.format(n=total, a=total + missing, noun=noun,
+                              m=missing, where=where)
+                + C.RESET + tail)
     if content:
         if what == "objects":
             head = _tr("✓ Verified: all {n} objects OK{where}")
@@ -5017,7 +5117,8 @@ def _verify_headline(total, levels, what="files", where="", sink=None):
     else:
         head = _tr("✓ All {n} files present{where}, sizes match — content "
                    "not compared")
-    return f"{C.GREEN}{head.format(n=total, where=where)}{C.RESET}{tail}"
+    return (f"{at}{C.GREEN}{head.format(n=total, where=where)}"
+            f"{C.RESET}{tail}")
 
 
 # Filesystems whose "disk" is memory (an O_DIRECT read there still reads RAM),
@@ -7302,43 +7403,241 @@ class _NameSafeCursor:
     store: the row is not cached, the file is simply hashed again next time.
     A lookup with such a name finds nothing, which is the truth."""
 
-    def __init__(self, cur, conn):
+    def __init__(self, cur, conn, owner=None):
         self._cur, self._conn = cur, conn
+        # The connection this cursor came from: one damaged file kills the
+        # cache once, not once per cursor.
+        self._owner = owner
+
+    def _dead(self):
+        return bool(self._owner is not None and self._owner._dead)
+
+    def _died(self, e):
+        """Damage, or a lock this operation could not get — either way the
+        cache stops answering and the run goes on. The connection decides,
+        so one broken or busy file is said once however many cursors meet
+        it."""
+        if self._owner is not None:
+            return self._owner._died(e) or self._owner._busy(e)
+        return _cache_corruption(e)
 
     def execute(self, sql, params=()):
+        if self._dead():
+            return _cache_empty_result()
         if not _sqlite_ok(params):
             return self._conn.execute("SELECT 1 WHERE 0")
-        self._cur.execute(sql, params)
+        try:
+            self._cur.execute(sql, params)
+        except sqlite3.DatabaseError as e:
+            if not self._died(e):
+                raise
+            return _cache_empty_result()
         return self
 
     def executemany(self, sql, rows):
-        self._cur.executemany(sql, (r for r in rows if _sqlite_ok(r)))
+        if self._dead():
+            return _cache_empty_result()
+        try:
+            self._cur.executemany(sql, (r for r in rows if _sqlite_ok(r)))
+        except sqlite3.DatabaseError as e:
+            if not self._died(e):
+                raise
+            return _cache_empty_result()
         return self
 
     def __iter__(self):
+        if self._dead():
+            return iter(())
         return iter(self._cur)
 
     def __getattr__(self, name):
         return getattr(self._cur, name)
 
 
+_CACHE_CORRUPT_SAID = set()
+_CACHE_BUSY_SAID = set()
+_CACHE_EMPTY = None
+
+# How long a cache operation waits for the lock before giving up on the
+# cache for that batch. sqlite retries inside this bound (PRAGMA
+# busy_timeout, and the same number as the connection's timeout, so there
+# is one). The lock is held for a batch insert, milliseconds, so a wait
+# this long means somebody else has it — another run, or a lane of this one
+# that is itself blocked.
+_CACHE_BUSY_MS = 5000
+
+
+def _cache_busy(e):
+    """True when sqlite could not get the lock — a transient, not damage.
+
+    The file is fine; somebody else is writing. A run must not pay for it
+    with its result: the batch goes uncached, and the copy, the
+    verification and the exit code are what they would be with no cache at
+    all (owner, 2026-12-07)."""
+    t = str(e).lower()
+    return ("database is locked" in t or "database is busy" in t
+            or "locking protocol" in t)
+
+
+def _cache_unwritable(e):
+    """True when the cache FILE or its disk cannot take a write.
+
+    The owner's rule is "locked, or any cache write error": a cache write
+    never changes a copy's or a verification's result. So a read-only
+    cache, a full disk and an I/O error are tolerated here too, and say
+    the same note.
+
+    What is NOT tolerated, deliberately: sqlite's words for a misuse of a
+    database — "no such column" and the like. Those are OUR bug, and the
+    schema migrations in this class depend on seeing them raise (CLAUDE.md:
+    a check that inspected nothing must fail)."""
+    t = str(e).lower()
+    return ("readonly" in t or "read-only" in t or "disk is full" in t
+            or "no space left" in t or "disk i/o error" in t
+            or "unable to open database file" in t)
+
+
+def _cache_gave_up(path, e):
+    """One yellow note for a cache this run could not write to.
+
+    Said once per file, not once per batch: a run writes a batch per
+    thousand files, and whoever holds the lock usually holds it for their
+    whole run.
+
+    Reproduced 2026-12-07 with two destinations on one filesystem — two
+    lanes of ONE run, one cache: a write lock arriving mid-run made
+    _dest_tail's final store_dest_batch raise, the tail job recorded the
+    error, Phase 6 SKIPPED that destination, both rows read "copied, not
+    verified: database is locked" and the run exited 1 — while 3,003 of
+    3,003 files were present and correct on both destinations. A lock taken
+    while a ×N run was copying also raised OSError out of the tail's own
+    open, in a traceback.
+
+    --strict-cache does not come here: there the caller's error stands and
+    the run fails, which is what that flag asks for."""
+    if path in _CACHE_BUSY_SAID:
+        return
+    _CACHE_BUSY_SAID.add(path)
+    print(f"  {C.YELLOW}" + _tr(
+        "Note: no deduplication for {dest}: {why}").format(
+        dest=path or "?", why=str(e).splitlines()[0]) + C.RESET)
+
+
+def _cache_corruption(e):
+    """True when sqlite reports a DAMAGED file rather than a misuse of one.
+
+    DatabaseError also covers "no such column" (our bug) and "database is
+    locked" (a transient), and both must keep raising — the schema
+    migrations here depend on seeing OperationalError. Only the words
+    sqlite uses for a broken file count."""
+    t = str(e).lower()
+    return ("malformed" in t or "not a database" in t
+            or "disk image" in t or "corrupt" in t)
+
+
+def _cache_empty_result():
+    """An empty result set, from a database that cannot be broken."""
+    global _CACHE_EMPTY
+    if _CACHE_EMPTY is None:
+        _CACHE_EMPTY = sqlite3.connect(":memory:", check_same_thread=False)
+    return _CACHE_EMPTY.execute("SELECT 1 WHERE 0")
+
+
+def _cache_died(path, e):
+    """A damaged hash cache costs the run its DEDUPLICATION, never its
+    files: from here on it reads as empty and takes no writes, and the run
+    copies and verifies as it would with no cache at all.
+
+    Said once per file, in the line the open path already uses for a cache
+    it will not touch. --strict-cache fails the run instead, as it
+    promises for a cache that cannot be used.
+
+    Measured 2026-12-07: /mnt/usb1/.blitcp_dedup.db had a malformed
+    b-tree, and a two-destination copy to that drive died with a
+    sqlite3.DatabaseError traceback — once in Phase 2 before a file was
+    written, once at the very end after 850 files had been copied AND
+    verified, with the summary never printed and exit 1. Four cells read
+    that as the product's failure (md:dash-small, md:dash-quiet,
+    md:gui-verify-again, md:gui-parity)."""
+    if path in _CACHE_CORRUPT_SAID:
+        return                      # once per file, whatever found it
+    _CACHE_CORRUPT_SAID.add(path)
+    why = str(e).splitlines()[0]
+    if _STRICT_CACHE:
+        # Marked said FIRST: the exit unwinds through the sinks, whose own
+        # cleanup touches the cache again, and saying it per cursor printed
+        # the line twice and left the run with exit 2.
+        _fail_strict_cache(_tr(
+            "the hash cache at {p} is unreadable: {why}").format(
+            p=path or "?", why=why))
+    print(f"  {C.YELLOW}" + _tr(
+        "Note: no deduplication for {dest}: {why}").format(
+        dest=path or "?", why=why) + C.RESET)
+
+
 class _NameSafeConn:
     """sqlite3.Connection for the dedup caches, minus the crash on a name
-    that is not UTF-8 (see _NameSafeCursor). Everything else delegates."""
+    that is not UTF-8 (see _NameSafeCursor) and minus the crash on a
+    damaged file (see _cache_died). Everything else delegates."""
 
-    def __init__(self, conn):
+    def __init__(self, conn, path=None):
         self._conn = conn
+        self._path = path
+        self._dead = False
+
+    def _died(self, e):
+        if not _cache_corruption(e):
+            return False
+        self._dead = True
+        _cache_died(self._path, e)
+        return True
+
+    def _busy(self, e):
+        """A lock this operation could not get: the batch goes uncached.
+
+        Not self._dead — a lock is a moment, not damage, so the next batch
+        tries again and waits its own _CACHE_BUSY_MS. Under --strict-cache
+        nothing is swallowed and the caller's error stands."""
+        if _STRICT_CACHE or not (_cache_busy(e) or _cache_unwritable(e)):
+            return False
+        _cache_gave_up(self._path, e)
+        return True
 
     def execute(self, sql, params=()):
+        if self._dead:
+            return _cache_empty_result()
         if not _sqlite_ok(params):
             return self._conn.execute("SELECT 1 WHERE 0")
-        return self._conn.execute(sql, params)
+        try:
+            return self._conn.execute(sql, params)
+        except sqlite3.DatabaseError as e:
+            if not (self._died(e) or self._busy(e)):
+                raise
+            return _cache_empty_result()
 
     def executemany(self, sql, rows):
-        return self._conn.executemany(sql, (r for r in rows if _sqlite_ok(r)))
+        if self._dead:
+            return _cache_empty_result()
+        try:
+            return self._conn.executemany(
+                sql, (r for r in rows if _sqlite_ok(r)))
+        except sqlite3.DatabaseError as e:
+            if not (self._died(e) or self._busy(e)):
+                raise
+            return _cache_empty_result()
+
+    def commit(self):
+        if self._dead:
+            return None
+        try:
+            return self._conn.commit()
+        except sqlite3.DatabaseError as e:
+            if not (self._died(e) or self._busy(e)):
+                raise
+            return None
 
     def cursor(self):
-        return _NameSafeCursor(self._conn.cursor(), self._conn)
+        return _NameSafeCursor(self._conn.cursor(), self._conn, owner=self)
 
     def __getattr__(self, name):
         return getattr(self._conn, name)
@@ -7448,6 +7747,46 @@ def _fail_strict_cache(e):
 _DEDUP_SYNC_OK = False   # --dedup-in-sync-folder; set per run in main()
 
 
+def _open_dedup_db(root, label=""):
+    """The hash cache at a destination, or None after ONE yellow note.
+
+    One decision, in one place. Four sites opened a cache and each caught
+    something different: the ×N tail's open caught nothing at all, so a
+    lock taken while that run was copying ended it in an OSError traceback
+    (measured 2026-12-07), and two others caught only a tainted file, which
+    left the same hole.
+
+    A cache that cannot be opened — locked by another run, read-only media,
+    a tainted file — costs the run its DEDUPLICATION and nothing else:
+    never a file, never a destination's verification, never the exit code.
+
+    --strict-cache is the opposite promise and fails the run here, in one
+    line, before a file is written."""
+    try:
+        return DedupDB(root)
+    except DedupDBTainted as e:
+        if _STRICT_CACHE:
+            _fail_strict_cache(e)
+        print(f"  {C.YELLOW}{label}{e}{C.RESET}")
+    except (OSError, sqlite3.Error) as e:
+        if _STRICT_CACHE:
+            _fail_strict_cache(e)
+        if _cache_busy(e) or _cache_unwritable(e):
+            # The same note, and the same "said" set, as a write that
+            # loses the lock: ONE cache another process holds is one note,
+            # however many destinations share it (two destinations on one
+            # filesystem said it twice, 2026-12-07).
+            _cache_gave_up(getattr(e, "db_path", root), e)
+        else:
+            # The words the six catalogs already carry, and the words the
+            # fan-out's own sinks used: no new string to translate, and
+            # the same sentence wherever a cache is refused.
+            print(f"  {C.YELLOW}{label}" + _tr(
+                "Note: no deduplication for {dest}: {why}").format(
+                dest=root, why=str(e).splitlines()[0]) + C.RESET)
+    return None
+
+
 class DedupDB:
     """
     SQLite-backed hash cache stored at the mount/drive root.
@@ -7545,8 +7884,13 @@ class DedupDB:
                           f"{os.path.dirname(db_path) or db_path} "
                           f"({str(e).splitlines()[0]}) — trying the "
                           f"destination folder.{C.RESET}")
-        raise OSError(f"dedup DB could not be opened at the destination: "
+        # The file it was about travels with the error: a lock on ONE cache
+        # shared by several destinations must be reported once, and the
+        # caller cannot key on the destination for that.
+        err = OSError(f"dedup DB could not be opened at the destination: "
                       f"{str(last_err).splitlines()[0]}")
+        err.db_path = db_path
+        raise err
 
     def _taint(self, db_path, why):
         if os.geteuid() == 0:
@@ -7682,7 +8026,9 @@ class DedupDB:
         # umask change: the umask is the process's, and a thread creating a
         # file meanwhile — or another DB opening — took it (review of
         # 3dc3276; the gate on c2dfb23 found the umask left at 077).
-        self.conn = _NameSafeConn(sqlite3.connect(db_path, check_same_thread=False))
+        self.conn = _NameSafeConn(
+            sqlite3.connect(db_path, check_same_thread=False,
+                            timeout=_CACHE_BUSY_MS / 1000.0), path=db_path)
         if ident is not None:
             # SQLite opened the DB by its name: it must hold the file that was
             # checked, not one swapped in since. Asked before any write.
@@ -7695,6 +8041,10 @@ class DedupDB:
         try:
             # secure_delete zeroes freed pages so deleted rows (file paths,
             # sizes, hashes) aren't recoverable from the DB's free list.
+            # The retry bound, written where it can be read: sqlite waits
+            # this long for the lock before it raises, and a cache write
+            # that raises costs the batch its dedup entry and nothing else.
+            self.conn.execute(f"PRAGMA busy_timeout={int(_CACHE_BUSY_MS)}")
             self.conn.execute("PRAGMA secure_delete=ON")
             self.conn.execute("PRAGMA journal_mode=WAL")
             self.conn.execute("PRAGMA synchronous=NORMAL")  # WAL default, crash-safe
@@ -13034,6 +13384,19 @@ def _check_stream_drift(copy_entries, dedup_db, dst_root):
     new_rows = []
     for e in copy_entries:
         d = digests.get(e.rel)
+        if d == _SourceDigests.SKIP and _STRICT_INTEGRITY:
+            # A clone moved no bytes, so there is no digest to compare —
+            # and on a reflink filesystem (XFS, btrfs, APFS) with the
+            # source on it, that is EVERY file: --strict-integrity exited 0
+            # over a source whose bytes had been replaced under an
+            # unchanged size and mtime, saying nothing (md:flags,
+            # 2026-12-07). The flag is opt-in and its help promises that
+            # failure, so under it alone the source is read once and
+            # hashed. Nothing changes for a run without the flag.
+            try:
+                d = hash_file(e.src)
+            except OSError:
+                d = None
         if d is None or d in sentinels:
             continue
         try:
@@ -14791,6 +15154,12 @@ PROGRESS_JSON = False
 # not simply redirect stdout to /dev/null.
 QUIET = False
 QUIET_PROGRESS = False       # --progress: keep the bar, suppress everything else
+# --no-progress, and output that is no terminal: no bar, no redrawing — each
+# phase's own lines, once, when it has them. The flag used to be declared and
+# read by nothing (measured 2026-12-06: the same 1420 bar glyphs and 116
+# carriage returns with it as without), and a run whose output went to a file
+# drew the bar into the file.
+NO_PROGRESS = False
 _REAL_STDOUT = sys.stdout
 _QUIET_STATS = {}            # filled by Progress.finish(): files/bytes/elapsed
 _QUIET_MAX_ERRORS = 20       # per-file errors listed on stderr before eliding
@@ -14917,6 +15286,65 @@ def _strip_ansi(text):
     return re.sub(r"\x1b\[[0-9;]*m", "", text)
 
 
+class _NoRedrawOut:
+    """stdout with the in-place updates taken out, for --no-progress and
+    for output that is not a terminal.
+
+    Both promise "each phase as one line when it has finished", and the bar
+    was only half of it: every phase prints its progress in place and then
+    overwrites it with its own result — "\r  Scanning... 400 files" …
+    "\r  Found 400 files" — so a log file or a cron mail carried the
+    overwrites as one unreadable line (measured 2026-12-07: 7 of them on a
+    60-file copy).
+
+    Done here rather than at the 56 call sites that write them, which all
+    follow one convention: an update begins with \r and ends without a
+    newline; the result that replaces it begins with \r and ends with one.
+    So a run of updates is dropped and the finished line is printed with
+    its \r taken off. print() writes its end separately, hence the held
+    text: nothing is drawn until the next write says whether a newline
+    followed.
+
+    What this does NOT touch: \x1b[K (erase to end of line), colour, and
+    anything not starting with \r."""
+
+    def __init__(self, inner):
+        self._inner = inner
+        self._held = None
+
+    def write(self, text):
+        if self._held is not None:
+            held, self._held = self._held, None
+            if text.startswith("\n"):
+                # The held text was a finished line after all.
+                return self._inner.write(held.lstrip("\r") + text)
+            # Superseded by the next update: it was never meant to stay.
+        if text.startswith("\r"):
+            if text.endswith("\n"):
+                return self._inner.write(text.lstrip("\r"))
+            self._held = text
+            return len(text)
+        return self._inner.write(text)
+
+    def flush(self):
+        return self._inner.flush()
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+
+def _bar_done_line(bytes_done, files_done):
+    """A phase's closing line: the full bar, or under --no-progress the same
+    numbers without one. The flag says "no bars", and a drawn bar is a bar
+    whether or not it moved — in a log file it is 30 characters its reader
+    cannot see through. Nothing is dropped: the bytes and the file count are
+    what the line was carrying."""
+    if NO_PROGRESS:
+        return f"  {fmt_size(bytes_done)}  {files_done} files\n"
+    return (f"\r  {C.GREEN}{'█' * 30}{C.RESET} 100%  "
+            f"{fmt_size(bytes_done)}  {files_done} files{C.CLR}\n")
+
+
 class Progress:
     def __init__(self, total_bytes, total_files):
         self.total_bytes = total_bytes
@@ -14989,6 +15417,8 @@ class Progress:
             self._eta_ts = None
 
     def display(self):
+        if NO_PROGRESS:
+            return
         if QUIET and not QUIET_PROGRESS:
             return
         now = time.perf_counter()
@@ -15154,9 +15584,7 @@ class Progress:
         # flushed, and the two disagreed by 3x on a USB disk — one output
         # should not carry two answers to the same question. The live bar above
         # still shows a running rate while the copy is in flight.
-        out.write(f"\r  {C.GREEN}{'█' * 30}{C.RESET} 100%  "
-                  f"{fmt_size(self.bytes_done)}  "
-                  f"{self.files_done} files{C.CLR}\n")
+        out.write(_bar_done_line(self.bytes_done, self.files_done))
         out.flush()
         _BAR_DIRTY = False
 
@@ -15173,9 +15601,7 @@ class _VerifyProgress(Progress):
         if QUIET and not QUIET_PROGRESS:
             return
         out = _bar_out()
-        out.write(f"\r  {C.GREEN}{'█' * 30}{C.RESET} 100%  "
-                  f"{fmt_size(self.bytes_done)}  "
-                  f"{self.files_done} files{C.CLR}\n")
+        out.write(_bar_done_line(self.bytes_done, self.files_done))
         out.flush()
         _BAR_DIRTY = False
 
@@ -18080,7 +18506,8 @@ def verify_copy_remote(ssh, entries, link_map, remote_root, src_ssh=None,
                                             where=_on_remote) + C.CLR)
         return "ok"
     else:
-        print("\r  " + C.RED + "✗ " + _tr("Verification failed:") + C.RESET + C.CLR)
+        print("\r  " + _dest_prefix() + C.RED + "✗ "
+              + _tr("Verification failed:") + C.RESET + C.CLR)
         for m in missing[:10]:
             print(f"    {C.RED}MISSING: {_shown(m)}{C.RESET}")
         for rel, exp, act in mismatches[:10]:
@@ -18470,7 +18897,8 @@ def verify_copy(entries, link_map, dst_root, threads=DEFAULT_THREADS):
             print("\r  " + _verify_headline(total_checked, levels) + C.CLR)
         return "ok"
     else:
-        print("\r  " + C.RED + "✗ " + _tr("Verification failed:") + C.RESET
+        print("\r  " + _dest_prefix() + C.RED + "✗ "
+              + _tr("Verification failed:") + C.RESET
               + C.CLR)
         for disp, reason, _ in missing[:10]:
             print(f"    {C.RED}{reason}: {_shown(disp)}{C.RESET}")
@@ -18744,9 +19172,48 @@ def filter_unchanged(entries, link_map, dst_root, threads=DEFAULT_THREADS,
 # REMOTE SOURCE — scan, hash, and copy FROM a remote machine
 # ════════════════════════════════════════════════════════════════════════════
 
+def _remote_source_missing(ssh, src_root):
+    """True when src_root is not on the host at all.
+
+    "Found 0 files on remote" was the answer to two different questions —
+    an empty source, which is nothing to do, and a source that is not
+    there, which is a mistyped or moved path — and the run exited 0 on
+    both, printing just "OK" under -q. A local copy has always refused the
+    second: "Error: Source '...' — no matching files or directory found",
+    exit 1. Measured 2026-12-06 (md:ssh-src). find's stderr goes to
+    /dev/null and the SFTP walk swallows IOError on the root, so neither
+    scan could have told the caller.
+
+    A glob is not asked about: it is the shell's to expand, and a glob that
+    matches nothing is the empty case."""
+    if any(ch in (src_root or "") for ch in "*?["):
+        return False
+    if getattr(ssh, "sftp_only", False):
+        try:
+            ssh.open_sftp().stat(src_root)
+            return False
+        except IOError:
+            return True
+        except Exception:                                   # noqa: BLE001
+            return False        # could not ask — let the scan speak
+    try:
+        out, _err, _rc = ssh.exec_cmd(
+            "test -e %s && echo __yes__ || echo __no__"
+            % shlex.quote(src_root), timeout=120)
+    except Exception:                                       # noqa: BLE001
+        return False
+    return "__no__" in (out or "") and "__yes__" not in (out or "")
+
+
 def scan_remote_source(ssh, src_root, excludes=None, include_node_modules=False):
     """Scan remote source tree via SSH find. Returns (entries, errors)."""
     print("  " + C.DIM + _tr("Scanning remote source...") + C.RESET, end="", flush=True)
+    if _remote_source_missing(ssh, src_root):
+        host = getattr(getattr(ssh, "spec", None), "host", None) or "remote"
+        print(f"\r{C.RED}" + _tr(
+            "Error: Source '{s}' — no matching files or directory found")
+            .format(s=f"{host}:{src_root}") + f"{C.RESET}")
+        sys.exit(1)
 
     exclude_patterns = [TAR_BUNDLE_NAME, DEDUP_DB_NAME, REMOTE_MANIFEST_NAME,
                         SUDO_AUDIT_FILE,
@@ -18973,6 +19440,15 @@ def _twin_relink(fdt, dup, canon, cst):
     return False
 
 
+# What _link_matching_twins did, for the summary to report: it returned
+# (linked, differ) and the pull threw the pair away, so the DONE line and
+# the record counted links from the PLAN's link_map — empty on a pull,
+# where every file is downloaded and the duplicates are linked afterwards.
+# 28 links, "linked": 0 (r2l:dedup, 2026-12-06).
+_TwinLinks = namedtuple("_TwinLinks",
+                        ["linked", "differ", "bytes_saved", "rels", "sizes"])
+
+
 def _link_matching_twins(twins, dst_root, written, fs_strategy=None,
                          renames=None):
     """Link the duplicates a source host named ({dup: canonical}) — each
@@ -18989,12 +19465,15 @@ def _link_matching_twins(twins, dst_root, written, fs_strategy=None,
     Returns (linked, differ)."""
     renames = renames or {}
     if fs_strategy != "hardlink":
-        return 0, 0
+        return _TwinLinks(0, 0, 0, (), {})
     fdt = _DestFdTree(dst_root)
     linked = differ = 0
+    saved = 0
+    relinked = []
+    sizes = {}
     try:
         if not fdt.available:
-            return 0, 0
+            return _TwinLinks(0, 0, 0, (), {})
         looked = {}
 
         def look(rel):
@@ -19019,6 +19498,23 @@ def _link_matching_twins(twins, dst_root, written, fs_strategy=None,
                 continue
             if _twin_relink(fdt, d, c, lc[0]):
                 linked += 1
+                saved += lc[0].st_size
+                relinked.append(d)
+                sizes[d] = lc[0].st_size
+                # Whatever this run had already said about this file is no
+                # longer what happened to it: it is a LINK now. One action
+                # per file, as every reader assumes. Without this the
+                # record held 30 "copied" and 28 "linked" entries for 30
+                # files (r2l:dedup, 2026-12-06) — and, on a re-run where
+                # the relinked name was the UNCHANGED one, a "skipped" and
+                # a "linked" for the same file: 3 actions for 2 files
+                # (test_dedup_twins, pull, 2026-12-07).
+                for _i in range(len(_log_entries) - 1, -1, -1):
+                    _e = _log_entries[_i]
+                    if _e.get("path") == d and _e.get("action") in (
+                            "copied", "skipped"):
+                        del _log_entries[_i]
+                        break
                 _log("linked", d, lc[0].st_size, method="hardlink",
                      link_target=c)
     finally:
@@ -19033,7 +19529,7 @@ def _link_matching_twins(twins, dst_root, written, fs_strategy=None,
         print("    " + C.YELLOW + _tr(
             "{n} file(s) the source host called duplicates differ here: "
             "kept as separate copies").format(n=differ) + C.RESET)
-    return linked, differ
+    return _TwinLinks(linked, differ, saved, tuple(relinked), sizes)
 
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -21257,6 +21753,21 @@ def _conns_for_named_endpoints(args=None, required=False):
     return load_credentials_file(path)
 
 
+def _saved_conns_no_prompt(args):
+    """The saved connections, when reading them asks nobody anything: a
+    plain credentials file, or an encrypted one whose passphrase is already
+    known (BLITCP_CREDS_PASSPHRASE, or a prompt earlier in this run). Else
+    {} — a raw SSH host never brings up a passphrase prompt, not even on a
+    terminal."""
+    path = (getattr(args, "credentials_file", None)
+            or default_credentials_path())
+    if not os.path.isfile(path):
+        return {}
+    if _file_is_encrypted(path) and not _have_creds_passphrase():
+        return {}
+    return _conns_for_named_endpoints(args, required=False) or {}
+
+
 # SSH transport choice per saved connection — the same three values the GUI's
 # connection dialog offers. "ssh" = tar over the exec channel (--ssh-no-sftp),
 # "sftp" = pure SFTP, no shell (--sftp-only), "both" = the classic hybrid
@@ -21580,19 +22091,29 @@ def _apply_named_endpoints(args):
     # "default") rely on the passphrase being asked here.
     if not (_looks_like_profile_ref(args.source)
             or _looks_like_profile_ref(args.destination)):
-        return
-    path = getattr(args, "credentials_file", None) or default_credentials_path()
-    # `required` only changes anything for an encrypted file with no
-    # passphrase and nobody at a terminal: only then is it worth asking (and
-    # it may cost a DNS lookup of a saved connection's name).
-    required = False
-    if os.path.isfile(path) and _file_is_encrypted(path) \
-            and not _have_creds_passphrase() and not _stdin_is_tty():
-        names = _saved_connection_names(path)
-        required = (_only_a_saved_connection(args.source, names, True)
-                    or _only_a_saved_connection(args.destination, names,
-                                                False))
-    conns = _conns_for_named_endpoints(args, required=required)
+        # Neither endpoint names a saved connection — but a written
+        # user@host:path still takes the one saved for that host (its
+        # password, its port): that is the by-host block further down, and
+        # returning here is what kept it from ever running. With several SSH
+        # destinations the GUI passes no --ssh-dst-* flags at all, since one
+        # key or one password variable could only fit one of them, so this
+        # is the only place those credentials are found. Read them when that
+        # asks nobody anything; never prompt for a raw host.
+        conns = _saved_conns_no_prompt(args)
+    else:
+        path = (getattr(args, "credentials_file", None)
+                or default_credentials_path())
+        # `required` only changes anything for an encrypted file with no
+        # passphrase and nobody at a terminal: only then is it worth asking
+        # (and it may cost a DNS lookup of a saved connection's name).
+        required = False
+        if os.path.isfile(path) and _file_is_encrypted(path) \
+                and not _have_creds_passphrase() and not _stdin_is_tty():
+            names = _saved_connection_names(path)
+            required = (_only_a_saved_connection(args.source, names, True)
+                        or _only_a_saved_connection(args.destination, names,
+                                                    False))
+        conns = _conns_for_named_endpoints(args, required=required)
     if not conns:
         return
     new_src, src_over = resolve_named_endpoint(args.source, conns)
@@ -23086,7 +23607,16 @@ def _probe_local(path):
     """A local folder: made if missing (as the run would), a probe file
     written and removed, the folders it made removed again. Through
     handles — a folder reached by its parent's handle, every name opened
-    O_NOFOLLOW / O_EXCL — so an elevated run probes as it writes."""
+    O_NOFOLLOW / O_EXCL — so an elevated run probes as it writes.
+
+    It is one of SEVERAL probes running at once (a thread per destination),
+    so a folder it is about to create may appear under it. Each probe
+    removes what it created and nothing else: a folder another probe
+    created, or one that was there before the run, is left alone. One
+    consequence is deliberate — when probes share a parent, whichever
+    created it may still find the others inside when it tries to remove it,
+    and then that one empty folder stays. An empty folder the run is about
+    to create anyway costs nothing; losing a destination does."""
     real = os.path.realpath(os.path.abspath(path))
     if os.path.lexists(real) and not os.path.isdir(real):
         real = os.path.dirname(real)      # a file copied onto a file: its folder
@@ -23108,16 +23638,38 @@ def _probe_local(path):
     where = base
     try:
         for comp in missing:
+            mine = True
             try:
                 os.mkdir(comp, 0o777, dir_fd=fds[-1])
+            except FileExistsError:
+                # Another probe got here first. Several destinations under
+                # one parent that does not exist yet (--dest NEW/a --dest
+                # NEW/b) are probed in a thread each, all released together,
+                # so every one of them tries to create NEW and one wins.
+                # A folder that is already there is the state this probe was
+                # about to produce, not a failure — and it is NOT this
+                # probe's to remove, which is the other half of the same
+                # race. Without this the losers raised straight out of
+                # os.mkdir, the run reported "cannot check NEW/b: [Errno 17]
+                # File exists" and left that destination out.
+                mine = False
             except OSError as e:
                 if e.errno in (errno.EACCES, errno.EPERM, errno.EROFS):
                     raise _probe_not_writable(where, _probe_owner_mode(
                         os.fstat(fds[-1])) + ": " + os.strerror(e.errno))
                 raise
-            made.append((fds[-1], comp))
-            fds.append(os.open(comp, flags, dir_fd=fds[-1]))
+            if mine:
+                made.append((fds[-1], comp))
             where = os.path.join(where, comp)
+            try:
+                fds.append(os.open(comp, flags, dir_fd=fds[-1]))
+            except OSError as e:
+                # EEXIST said something is there; this says what. A file or
+                # a symlink in the way is a real refusal, with the name.
+                if not mine and e.errno in (errno.ENOTDIR, errno.ELOOP):
+                    raise _ProbeFail(_tr(
+                        "{path} is not a folder").format(path=where))
+                raise
         name = _probe_name()
         try:
             fd = os.open(name, os.O_CREAT | os.O_EXCL | os.O_WRONLY
@@ -23152,6 +23704,13 @@ def _probe_local_by_path(real, base, missing):
             where = os.path.join(where, comp)
             try:
                 os.mkdir(_long_path(where))
+            except FileExistsError:
+                # Another probe created it; see _probe_local. Not this
+                # probe's to remove, so it does not go on `made`.
+                if not os.path.isdir(_long_path(where)):
+                    raise _ProbeFail(_tr(
+                        "{path} is not a folder").format(path=where))
+                continue
             except OSError as e:
                 if e.errno in (errno.EACCES, errno.EPERM, errno.EROFS):
                     raise _probe_not_writable(os.path.dirname(where),
@@ -23925,6 +24484,11 @@ def creds_manager(argv):
               "                             unlock, which need root for chattr)\n"
               f"  Default file: {default_credentials_path()}\n"
               "  Passphrase: env BLITCP_CREDS_PASSPHRASE or a hidden prompt.\n"
+              "  The desktop app reads that same variable: with it set the\n"
+              "  vault opens without a word, as here; if the value does not\n"
+              "  open it, the app asks in a dialog (it has no terminal to\n"
+              "  prompt on). It passes the passphrase to this engine in the\n"
+              "  environment too, never on a command line.\n"
               "  Note: on Linux, BLITCP_CREDS_PASSPHRASE is readable from\n"
               "  /proc/<pid>/environ by same-UID processes; prefer the hidden\n"
               "  prompt on shared/multi-user hosts.")
@@ -24564,11 +25128,13 @@ def _object_verdict(backend, rel, key, size, nat):
     return ("ok", VL_SIZE_NOSUM, None)
 
 
-def _verify_objects(backend, items, workers, matched_out=None):
+def _verify_objects(backend, items, workers, matched_out=None, missing=0):
     """Check EVERY object this run wrote against the checksum the store
     computed. items: [(rel, key, size, native_digests | None)]. matched_out
     (×N --manifest): rel → the store checksum each match compared
-    ("kind:value"), for the destination's manifest to record.
+    ("kind:value"), for the destination's manifest to record. missing: how
+    many files never reached the store, so the success line cannot claim the
+    copy is complete (see _verify_headline).
 
     Prints the per-level breakdown, or each failure. Returns the number of
     objects that failed — the caller folds it into the exit code: a mismatch
@@ -24597,10 +25163,12 @@ def _verify_objects(backend, items, workers, matched_out=None):
             print(f"  {C.RED}✗ {why}: {rel}{C.RESET}")
         if len(fails) > 20:
             print("    " + _tr("... and {m} more").format(m=len(fails) - 20))
-        print("  " + C.RED + "✗ " + _tr("Verification failed: {n} of {t} "
+        print("  " + _dest_prefix() + C.RED + "✗ "
+              + _tr("Verification failed: {n} of {t} "
               "objects").format(n=len(fails), t=len(items)) + C.RESET)
     else:
-        print("  " + _verify_headline(len(items), levels, what="objects"))
+        print("  " + _verify_headline(len(items), levels, what="objects",
+                                      missing=missing))
     return len(fails)
 
 
@@ -25043,7 +25611,7 @@ def _ssh_to_object_stream(args, obj_spec):
             _dash_verify_phase()
             vfail = _verify_objects(
                 backend, [(r, k, n, natives.get(r)) for r, k, n in written],
-                max(1, args.cloud_concurrency))
+                max(1, args.cloud_concurrency), missing=errors)
 
         banner("DONE")
         if not written and not errors:
@@ -25769,7 +26337,8 @@ class _HttpSshDest:
                       f"hash tool on the destination).{C.RESET}")
             verified = bool(ok)
             if verified and vkind is None:
-                print(f"  {tag}" + _verify_headline(1, {VL_REMOTE: 1}))
+                print(f"  {tag}" + _verify_headline(1, {VL_REMOTE: 1},
+                                      prefix=""))
             elif verified:
                 # The yellow "Verified by size only" line above says it;
                 # the dashboard's Done line says "size checked".
@@ -25864,7 +26433,8 @@ class _HttpSmbDest:
             finally:
                 fin.close()
             verified = (h.hexdigest() == digest)
-            print(f"\r  {tag}" + _verify_headline(1, {VL_NET: 1}) + C.CLR
+            print(f"\r  {tag}" + _verify_headline(1, {VL_NET: 1},
+                                                  prefix="") + C.CLR
                   if verified
                   else f"\r  {tag}{C.RED}VERIFICATION FAILED — share content "
                        f"does not match the downloaded stream.{C.RESET}")
@@ -25960,7 +26530,8 @@ class _HttpLocalDest:
                 for chunk in iter(lambda: fin.read(1024 * 1024), b""):
                     h.update(chunk)
             verified = (h.hexdigest() == digest)
-            print(f"  {tag}" + _verify_headline(1, {VL_CACHED: 1})
+            print(f"  {tag}" + _verify_headline(1, {VL_CACHED: 1},
+                                                prefix="")
                   if verified
                   else f"  {tag}{C.RED}VERIFICATION FAILED — the file does "
                        f"not match the downloaded stream.{C.RESET}")
@@ -26226,6 +26797,46 @@ def _http_dest_for(args, d):
     return one, _HttpLocalDest(one, dd)
 
 
+def _http_quiet_lines(dests, status, nbytes, secs):
+    """-q: a line per destination of a web download, and the total.
+
+    With several destinations -q IS the machine-readable report (--log-file
+    is refused for a fan-out), and this path printed the whole run as "OK"
+    — its per-destination lines go through print(), which -q sends to the
+    quiet sink. A script downloading to two disks could not tell whether
+    both got the file. Measured 2026-12-06 (md:web). One file, so a
+    destination's count is 1 or 0; the words are the fan-out's own
+    (_multi_quiet_lines), because a script should not have to learn a
+    second vocabulary for the same question."""
+    words_for = {"verified": "all match",
+                 "up_to_date": "nothing to verify",
+                 "not_verified": "not verified (--no-verify)",
+                 "verify_failed": "incomplete",
+                 "left": "the destination failed",
+                 "failed": "the destination failed"}
+    rows, failed_lines = [], []
+    for k, d in enumerate(dests, 1):
+        st = status.get(k, ("failed", None))[0]
+        words = words_for.get(st, str(st))
+        landed = 1 if st in ("verified", "not_verified") else 0
+        rows.append((k, _ui_home(d), landed,
+                     1 if st == "up_to_date" else 0, 0,
+                     0 if st in ("verified", "not_verified",
+                                 "up_to_date") else 1,
+                     _tr(words), secs))
+        if st not in ("verified", "not_verified", "up_to_date"):
+            failed_lines.append("#%d %s: %s" % (k, d, _tr(words)))
+    total = dict(dests=len(dests), written=sum(r[2] for r in rows),
+                 skipped=sum(r[3] for r in rows), linked=0,
+                 failed=sum(r[5] for r in rows),
+                 dest_failed=len(failed_lines),
+                 changed=False, read_once=True)
+    st_ = _UiStyle(width=UI_WIDTH, tty=False, utf8=_ui_locale_utf8())
+    _QUIET_STATS.update(
+        lines=_ui_plain(lambda: _ui_quiet_many(rows, total, secs, st_)),
+        failed_lines=failed_lines, bytes=nbytes, files=total["written"])
+
+
 def _http_to_many(args):
     """A web source → several destinations (owner's decision, 4.4.0): ONE
     download — 4.2.15's own (_http_resolve_auth, _http_open, _http_pump) —
@@ -26272,7 +26883,8 @@ def _http_to_many(args):
     resp = None
     try:
         for k in sorted(left):
-            print(f"  {C.RED}[{k}] {dests[k - 1]}: {left[k]} — " + _tr(
+            print(f"  {C.RED}[{k}] {dests[k - 1]}"
+                  f"{_dest_origin(dests[k - 1])}: {left[k]} — " + _tr(
                 "left out — nothing is written there") + f"{C.RESET}")
         if not items:
             return 2
@@ -26379,6 +26991,7 @@ def _http_to_many(args):
                  "bytes_linked": 0, "failed": 0, "refused": 0,
                  "reason": status.get(k, (None, None))[1]}
                 for k, d in enumerate(dests, 1)]})
+        _http_quiet_lines(dests, status, written, el)
         return 0 if all(status.get(k, ("failed",))[0] in (
             "verified", "up_to_date", "not_verified")
             for k in range(1, len(dests) + 1)) else 1
@@ -26798,7 +27411,7 @@ def _upload_to_cloud(args, dst_spec):
         _dash_verify_phase()
         vfail = _verify_objects(
             backend, [(r, k, sz, natives.get(r)) for r, k, sz in sorted(written)],
-            workers)
+            workers, missing=errors)
 
     banner("DONE")
     if not written and not errors and not refused:
@@ -27621,7 +28234,7 @@ def _cloud_relay_stream(args, src_spec, dst_spec):
                 natives[rel] = native_by_hash[h]
         vfail = _verify_objects(
             dst, [(r, k, n, natives.get(r)) for r, k, n in sorted(written)],
-            workers)
+            workers, missing=errors)
     copy_errors = errors
     errors += vfail
 
@@ -29691,15 +30304,7 @@ def _ssh_pull_smart(src_remote, dst, args, start):
     if not args.no_dedup and caps["hash"]:
         local_dest = _local_listing(dst)
         if shared and can_link:
-            try:
-                ddb = DedupDB(os.path.abspath(dst))
-            except DedupDBTainted as e:
-                if _STRICT_CACHE:
-                    _fail_strict_cache(e)
-                print(f"  {C.YELLOW}{e}{C.RESET}")
-                ddb = None
-            except Exception:
-                ddb = None
+            ddb = _open_dedup_db(os.path.abspath(dst))
         if ddb is not None:
             ncleaned = ddb.prune_dest(local_dest.keys())     # self-cleanup
             if ncleaned:
@@ -32529,6 +33134,28 @@ class LocalSink(Sink):
                     self.read_ns[rel] = when     # its hash was taken then
         return got
 
+    def list_rel(self):
+        """Every regular file under this destination, as rels. The same
+        walk as sweep_partials below, and the same rule: never through a
+        symlinked folder."""
+        top = _long_path(self.root)
+        if not os.path.isdir(top):
+            return []
+        got = []
+        for dp, dns, fns in os.walk(top):          # never follows a link
+            dns[:] = [n for n in dns
+                      if not os.path.islink(os.path.join(dp, n))]
+            for f in fns:
+                full = os.path.join(dp, f)
+                try:
+                    if not stat.S_ISREG(os.lstat(full).st_mode):
+                        continue
+                except OSError:
+                    continue
+                _preflight_tick()
+                got.append(os.path.relpath(full, top).replace(os.sep, "/"))
+        return got
+
     def sweep_partials(self):
         """--resume (C19): the partials an interrupted run left anywhere in
         this destination — regular files named exactly as ours, never
@@ -34521,6 +35148,47 @@ class SSHSink(Sink):
                 got[r] = d
         return got
 
+    def list_rel(self):
+        """Every regular file under the remote root, as rels — one
+        `find -type f` when the shell has GNU find, else an SFTP walk. The
+        shape sweep_partials below uses, without its name filter."""
+        self._connect()
+        ssh = self.ssh
+        if ssh is None:
+            return None
+        root = self.remote_root.rstrip("/") + "/"
+        if not getattr(ssh, "sftp_only", False) and ssh.caps.get("gnu_find"):
+            out, _err, _rc = _ssh_call(
+                ssh.exec_cmd, "find %s -type f -print0" % shlex.quote(
+                    self.remote_root), timeout=600, raw=True)
+            listing = (out if isinstance(out, (bytes, bytearray))
+                       else str(out or "").encode("utf-8", "surrogateescape"))
+            got = []
+            for raw in bytes(listing).split(b"\0"):
+                p = raw.decode("utf-8", "surrogateescape")
+                if p.startswith(root):
+                    got.append(p[len(root):])
+            return got
+        sftp = self._sftp()
+        got, stack = [], [""]
+        while stack:
+            sub = stack.pop()
+            where = posixpath.join(self.remote_root, sub) if sub \
+                else self.remote_root
+            try:
+                items = _ssh_call(sftp.listdir_attr, where)
+            except OSError:
+                continue
+            for a in items:
+                rel = posixpath.join(sub, a.filename) if sub else a.filename
+                mode = a.st_mode or 0
+                if stat.S_ISDIR(mode):
+                    stack.append(rel)
+                elif stat.S_ISREG(mode):
+                    got.append(rel)
+            _preflight_tick()
+        return got
+
     def sweep_partials(self):
         """--resume (C19): as LocalSink — found by one `find -type f` over
         the shell (never through a link), else an SFTP walk; each removed
@@ -35232,6 +35900,15 @@ def _fanout_ssh_dest(d_arg, args, source=False):
     spec = parse_remote_path(token)
     if spec is None:
         return None
+    if not over and not conns:
+        # A written user@host:path is not a NAME, so _fanout_saved left the
+        # vault closed — and the saved connection for that host (its
+        # password, its port) never reached the copy. With several SSH
+        # destinations the GUI passes no --ssh-dst-* flags at all, since one
+        # key or one password variable could only fit one of them: this is
+        # the only place that connection is found. Read it when that needs
+        # nobody to type anything; never prompt.
+        conns = _saved_conns_no_prompt(args)
     if not over and conns:
         over = _ssh_creds_by_host(token, conns)
     over = over or {}
@@ -35531,7 +36208,23 @@ def _fanout_check_args(args, sudo_checked=False):
         # on a dead mount would hang the run before its bounded probe).
         if parse_remote_path(tok) is None or os.path.lexists(tok):
             continue
-        if _fanout_saved(tok, args)[0] != tok:
+        try:
+            resolved = _fanout_saved(tok, args)[0]
+        except SystemExit as e:
+            # The vault would not open (encrypted, no passphrase, nothing
+            # to ask at — the app's Cancel). For a DESTINATION that is not
+            # the run's business here: _multi_probe resolves each one in
+            # its own try/except and leaves the one that fails out with its
+            # line, while the others start at once. Exiting from this
+            # lookup — which is only asking whether the token is a near
+            # miss of a saved name — abandoned the local destinations too
+            # and never named the one it could not open (md:gui-locked,
+            # 2026-12-06). A SOURCE is different: with nothing to read
+            # there is nothing to do, so that still ends the run.
+            if is_src:
+                return err(str(e.code).replace("Error: ", "", 1))
+            continue
+        if resolved != tok:
             continue                     # a saved connection: resolved
         hint = _saved_name_hint(tok, args, is_src)
         if hint:
@@ -35615,6 +36308,12 @@ def _fanout_check_args(args, sudo_checked=False):
     # SSH destinations (user@host:/path, host:/path, a saved SSH NAME:path):
     # resolved here, before anything is read. Other remote kinds are refused.
     ssh_dests, seen_ssh, obj_dests = {}, {}, {}
+    # Destinations whose saved connection could not be read (an encrypted
+    # vault with no passphrase and nothing to ask at — the app's Cancel).
+    # Not local, not classified: left to the probe, which resolves each
+    # destination in its own try/except and leaves the one that fails out
+    # with its line while the others start (md:gui-locked, 2026-12-06).
+    locked_dests = {}
     for d in args.dest:
         # Bounded like every other look at a destination: _fanout_not_local
         # stats the path, and a destination on a dead mount must not hang
@@ -35624,7 +36323,20 @@ def _fanout_check_args(args, sudo_checked=False):
                               args.stall_timeout)
         if not ok or not remote:
             continue
-        obj = _fanout_object_dest(d, args)
+        try:
+            obj = _fanout_object_dest(d, args)
+        except SystemExit as e:
+            # The vault would not open for THIS destination. Same reason as
+            # the saved-name lookup above: the probe leaves it out with its
+            # line. Here the question being asked is only whether the
+            # destination names an object store, so a destination this
+            # check cannot classify is left to the probe — it is not
+            # compared with the others for identity, which is sound: a
+            # destination that never opens cannot clash with one that does.
+            locked_dests[d] = (e.code.replace("Error: ", "", 1).strip()
+                               if isinstance(e.code, str) else _tr(
+                                   "its saved connection could not be read"))
+            continue
         if obj is not None:
             # An SMB share is named by its server too: two NAS boxes with
             # the same share and path are two destinations.
@@ -35685,7 +36397,9 @@ def _fanout_check_args(args, sudo_checked=False):
     if getattr(args, "ssh_no_sftp", False) and getattr(args, "sftp_only",
                                                        False):
         return err(_tr("--ssh-no-sftp and --sftp-only exclude each other."))
-    dests = [d if d in ssh_dests or d in obj_dests else os.path.abspath(d)
+    args._fanout_locked = locked_dests
+    dests = [d if d in ssh_dests or d in obj_dests or d in locked_dests
+             else os.path.abspath(d)
              for d in args.dest]
 
     resolved, within = _resolved_local, _path_within
@@ -35702,7 +36416,7 @@ def _fanout_check_args(args, sudo_checked=False):
     real_dst = []
     lands_of = {}
     for d_arg, d in zip(args.dest, dests):
-        if d_arg in ssh_dests or d_arg in obj_dests:
+        if d_arg in ssh_dests or d_arg in obj_dests or d_arg in locked_dests:
             continue                     # a remote root: nothing to stat here
         def _probe(d_arg=d_arg, d=d):
             not_local = _fanout_not_local(d_arg, args)
@@ -36178,6 +36892,47 @@ def _write_manifest(sink, state, records, job=None):
     return name, problems
 
 
+def _manifest_own_file(rel):
+    """True when rel is something blitcp writes BESIDE a copy rather than a
+    copy: the manifest and its journal, the hash cache, a partial an
+    interrupted run left, the legacy spellings of all of them.
+
+    One decision, here, for every destination kind: --verify-manifest must
+    never call its own bookkeeping a file the manifest does not list."""
+    r = rel.replace(os.sep, "/").lstrip("/")
+    base = r.rsplit("/", 1)[-1]
+    if r.split("/", 1)[0] == MHL_DIR:      # one spelling, no legacy name
+        return True
+    if base in (XXH_LIST, DEDUP_DB_NAME, LEGACY_DEDUP_DB_NAME,
+                REMOTE_MANIFEST_NAME, LEGACY_REMOTE_MANIFEST_NAME,
+                TAR_BUNDLE_NAME, LEGACY_TAR_BUNDLE_NAME,
+                SUDO_AUDIT_FILE, LEGACY_SUDO_AUDIT_FILE,
+                ".blitcp_salt", LEGACY_SALT_NAME,
+                JOURNAL.rsplit("/", 1)[-1]):
+        return True
+    if base.startswith(DEDUP_DB_NAME) or base.startswith(
+            LEGACY_DEDUP_DB_NAME):
+        return True                      # -wal and -shm beside the cache
+    return PARTIAL_NAME.match(base) is not None
+
+
+def _manifest_extras(sink, expected):
+    """The destination's files the manifest does not list, sorted — or None
+    when this sink cannot list (Sink.list_rel)."""
+    try:
+        held = sink.list_rel()
+    except (OSError, SinkRefused):
+        return None
+    except Exception:                                       # noqa: BLE001
+        return None            # a destination that will not list: no claim
+    if held is None:
+        return None
+    want = set(expected)
+    return sorted({r.replace(os.sep, "/") for r in held
+                   if r.replace(os.sep, "/") not in want
+                   and not _manifest_own_file(r)})
+
+
 def run_verify_manifest(args):
     """blitcp --verify-manifest DEST: read back and hash (xxh128) every file
     DEST's manifest lists, with the same read-back levels as a copy's
@@ -36306,6 +37061,19 @@ def run_verify_manifest(args):
         if good:
             print(f"  {C.DIM}" + _verify_breakdown(levels) + C.RESET)
         code = 1
+    # What the manifest does NOT list, said either way and never fatal: the
+    # files it lists are all there and all match, which is what the check
+    # was asked. Without this line an exit 0 could not tell a complete copy
+    # from one with something else in it (owner, 2026-12-07).
+    extras = _manifest_extras(sink, expected)
+    if extras:
+        print(f"  {C.YELLOW}! " + _tr(
+            "{n} file(s) at {dest} are not in the manifest").format(
+            n=len(extras), dest=dest) + C.RESET)
+        for rel in extras[:20]:
+            print(f"    {_shown(rel)}")
+        if len(extras) > 20:
+            print("    " + _tr("… and {n} more").format(n=len(extras) - 20))
     if PROGRESS_JSON:
         sys.stdout.write("\n" + json.dumps({
             "t": "verify_manifest_result", "exit": code, "dest": dest,
@@ -36313,7 +37081,10 @@ def run_verify_manifest(args):
             # Whether any file's bytes were compared: an exit 0 over sizes
             # alone is not a match, and the GUI says which it was.
             "content": bool(content),
-            "differ": [r for r, _w in differ], "missing": missing}) + "\n")
+            "differ": [r for r, _w in differ], "missing": missing,
+            # None: this destination could not be listed, which is not the
+            # same claim as "nothing extra".
+            "extra": extras}) + "\n")
         sys.stdout.flush()
     return code
 
@@ -36350,6 +37121,28 @@ def _verify_manifest_sink(raw, args):
     return None, raw
 
 
+# Which --dests-file line each destination came from: {spec: (path, n)},
+# read by _dest_origin alone, filled by _read_dests_file and cleared with
+# the rest of the per-run state in main().
+_DESTS_FILE_LINES = {}
+
+
+def _dest_origin(d):
+    """" (dests.txt line 4)" for a destination that came from a
+    --dests-file, "" for one from the command line. Shown only where a
+    destination FAILS: a successful run needs no provenance."""
+    got = _DESTS_FILE_LINES.get(d)
+    if got is None and isinstance(d, str):
+        try:
+            got = _DESTS_FILE_LINES.get(os.path.abspath(d))
+        except (OSError, ValueError):
+            got = None
+    if got is None:
+        return ""
+    return " (" + _tr("{file} line {n}").format(
+        file=os.path.basename(got[0]), n=got[1]) + ")"
+
+
 def _read_dests_file(path):
     """Destinations from a --dests-file: one per line, in order. Empty or
     whitespace-only lines and lines starting with # are skipped; a line is
@@ -36364,10 +37157,16 @@ def _read_dests_file(path):
         return _tr("--dests-file {path}: cannot read it ({why})").format(
             path=path, why=getattr(e, "strerror", None) or e)
     got = []
-    for line in text.splitlines():
+    for n, line in enumerate(text.splitlines(), 1):
         if not line.strip() or line.lstrip().startswith("#"):
             continue
         got.append(line)
+        # Where this destination came from, so a failure can say it: the
+        # destination was named and the line was not, and in a fifty-line
+        # file that is a search by eye (md:config, 2026-12-07). Comments
+        # and blank lines count, because the operator's editor counts them.
+        _DESTS_FILE_LINES[line] = (path, n)
+        _DESTS_FILE_LINES.setdefault(os.path.abspath(line), (path, n))
     if not got:
         return _tr("--dests-file {path} names no destination.").format(
             path=path)
@@ -36532,20 +37331,10 @@ def _fanout_open_dedup_db(sk):
     printed twice per destination)."""
     if getattr(sk, "dedup_db_refused", False):
         return None
-    try:
-        return DedupDB(sk.root)
-    except DedupDBTainted as e:
-        if _STRICT_CACHE:
-            _fail_strict_cache(e)
-        sk.dedup_db_refused = True
-        print(f"  {C.YELLOW}[{sk.sink_id}] {e}{C.RESET}")
-        return None
-    except Exception as e:                                  # noqa: BLE001
-        sk.dedup_db_refused = True
-        print(f"  {C.YELLOW}" + _tr(
-            "Note: no deduplication for {dest}: {why}").format(
-            dest=sk.root, why=str(e).splitlines()[0]) + C.RESET)
-        return None
+    db = _open_dedup_db(sk.root, label=f"[{sk.sink_id}] ")
+    if db is None:
+        sk.dedup_db_refused = True      # asked once, reported once
+    return db
 
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -37743,12 +38532,20 @@ def _multi_quiet_lines(plans, rows5, codes, status, stalled, args):
     destination's "OK: copied …" line for the whole run)."""
     by_k = {r[0]: r for r in rows5}
     rows, failed_lines = [], []
-    for (k, d, _led, plan, _c), code in zip(plans, codes):
+    for (k, d, led, plan, _c), code in zip(plans, codes):
         r = by_k.get(k)
         written, skipped, linked, nfail, secs = (
             (r[2], r[3], r[4], r[5], r[7]) if r else (0, 0, 0, 0, None))
+        reason = None
         if plan is None:
-            words = "the destination failed"
+            # Its own reason, as the loud run gives it: the probe or the
+            # planning recorded it (led.left_why). "the destination
+            # failed" told a script that something was wrong and nothing
+            # about what — and with several destinations this row IS the
+            # report (owner, 2026-12-07). Already in the operator's
+            # language: not translated again.
+            reason = getattr(led, "left_why", None) or None
+            words = reason or "the destination failed"
         elif k in stalled:
             words = "stalled"
         elif status.get(k) == "unverified":
@@ -37758,13 +38555,36 @@ def _multi_quiet_lines(plans, rows5, codes, status, stalled, args):
         elif getattr(args, "no_verify", False):
             words = "not verified (--no-verify)"
         elif status.get(k) == "ok":
-            words = "all match"
+            # How far its verification actually went. A share keeps no
+            # checksum, so its files were compared by existence and size;
+            # the loud run says so and the Phase 6 table says so
+            # (_check_row_words), while this line — the one scripts read —
+            # said "all match" for every destination alike (md:smb,
+            # 2026-12-06). verify_content is None when nothing said.
+            words = ("sizes match, content not compared"
+                     if getattr(led, "verify_content", None) is False
+                     else "all match")
         else:
             words = "incomplete"
         rows.append((k, _ui_home(d), written, skipped, linked, nfail,
-                     _tr(words), secs))
+                     words if reason else _tr(words), secs))
         if code not in (0,):
-            failed_lines.append("#%d %s: %s" % (k, d, words))
+            failed_lines.append("#%d %s%s: %s"
+                                % (k, d, _dest_origin(d), words))
+            # And WHICH files it lost, with the reason — one destination
+            # has said this since 4.2.x (_quiet_finish writes _COPY_ERRORS
+            # to stderr), and with several destinations -q is the only
+            # machine-readable report there is: --log-file is refused, so
+            # a script that reads "incomplete" had no way to learn what it
+            # lost (md:sources, 2026-12-07). Capped like the other branch,
+            # per destination, with what was hidden counted.
+            errs = list((led.copy_errors or {}).items())
+            for rel, pair in errs[:_QUIET_MAX_ERRORS]:
+                why = pair[0] if isinstance(pair, tuple) else pair
+                failed_lines.append("  %s: %s" % (_shown(rel), why))
+            if len(errs) > _QUIET_MAX_ERRORS:
+                failed_lines.append("  ... and %d more"
+                                    % (len(errs) - _QUIET_MAX_ERRORS))
     total = dict(dests=len(plans), written=sum(r[2] for r in rows),
                  skipped=sum(r[3] for r in rows),
                  linked=sum(r[4] for r in rows),
@@ -38087,13 +38907,28 @@ def _multi_probe(args, dests, skip=()):
         one.dest, one.dests_file = [], []
         one.source, one.destination = args.paths[0], d
         one.extra_sources = list(args.paths[1:])
+        # The probe resolves each destination's names HERE, in the parent,
+        # before a planning lane exists — so _MULTI_PLAN was not active and
+        # _preflight_exit took its single-destination branch: it printed
+        # "Error: no credentials file found …" to stderr, bare and above the
+        # run's header as if the whole run had failed, and exited with an
+        # INT, which left this handler nothing but the placeholder. The
+        # destination's own line then read "left out before the copy" and
+        # the operator was never told why, loud or under -q (owner,
+        # 2026-12-07). Marking the resolution as this destination's
+        # planning gives _preflight_exit the one branch it already has for
+        # ×N: say nothing, record the reason, and let the caller place it.
+        _MULTI_PLAN.update(active=True, probe=True, dst=d, args=one)
         try:
             apply_named_endpoints(one)
         except SystemExit as e:
-            left[d] = (e.code.replace("Error: ", "", 1).strip()
-                       if isinstance(e.code, str) else _tr(
-                           "left out before the copy"))
+            left[d] = (_MULTI_PLAN.get("why")
+                       or (e.code.replace("Error: ", "", 1).strip()
+                           if isinstance(e.code, str) else _tr(
+                               "left out before the copy")))
             continue
+        finally:
+            _MULTI_PLAN.clear()
         ones[d] = one
     res, keys = {}, {}
 
@@ -38193,13 +39028,15 @@ def _run_local_multi(args):
         for k, d in enumerate(dests, 1):
             led = _DestLedger(k, d)
             if d in pre_stalled:
-                print(f"  {C.RED}[{k}] {d}: {stall_said} — " + _tr(
+                print(f"  {C.RED}[{k}] {d}{_dest_origin(d)}: "
+                      f"{stall_said} — " + _tr(
                     "left out — nothing is written there") + f"{C.RESET}")
                 led.left_why = stall_said
                 plans.append((k, d, led, None, 1))
                 continue
             if d in probe_left:
-                print(f"  {C.RED}[{k}] {d}: {probe_left[d]} — " + _tr(
+                print(f"  {C.RED}[{k}] {d}{_dest_origin(d)}: "
+                      f"{probe_left[d]} — " + _tr(
                     "left out — nothing is written there") + f"{C.RESET}")
                 led.left_why = probe_left[d]
                 plans.append((k, d, led, None, 1))
@@ -38243,7 +39080,8 @@ def _run_local_multi(args):
                 _DEST_LEFT_RUNNING.append(t.name)
                 if not out.passing:
                     real_out.write("".join(out.held))
-                print(f"  {C.RED}[{k}] {d}: {stall_said} — " + _tr(
+                print(f"  {C.RED}[{k}] {d}{_dest_origin(d)}: "
+                      f"{stall_said} — " + _tr(
                     "left out — nothing is written there") + f"{C.RESET}")
                 led.left_why = stall_said
                 plans.append((k, d, led, None, 1))
@@ -38272,7 +39110,8 @@ def _run_local_multi(args):
             if clash is not None:
                 break
             if plan is None:
-                print(f"  {C.RED}[{k}] {d}: " + (f"{why} — " if why else "")
+                print(f"  {C.RED}[{k}] {d}{_dest_origin(d)}: "
+                      + (f"{why} — " if why else "")
                       + _tr("left out — nothing is written there")
                       + f"{C.RESET}")
                 led.left_why = why or _tr("left out before the copy")
@@ -38661,7 +39500,9 @@ def _run_local_multi(args):
     for k, d, led, plan, _c in live:
         if k not in stalled and k not in cant and plan.get("dedup_db"):
             with _for_dest(led):
-                dbs[k] = DedupDB(d)
+                db = _open_dedup_db(d, label=f"[{k}] ")
+                if db is not None:
+                    dbs[k] = db         # absent: the tail runs uncached
 
     def part(k, plan, led):
         """(to_copy, copy_entries, link_map) the tail is given: after q
@@ -38847,7 +39688,8 @@ def _run_local_multi(args):
                         [(r, key, sz, up["natives"].get(r))
                          for r, key, sz in sorted(written)],
                         max(1, args0.cloud_concurrency),
-                        matched_out=plan.setdefault("store_sums", {}))
+                        matched_out=plan.setdefault("store_sums", {}),
+                        missing=len(led.copy_errors))
                         if written else 0)
                     return said("corrupt" if vfail else "ok",
                                 time.perf_counter() - t1)
@@ -39191,8 +40033,8 @@ def _build_parser():
                                  "~/.config/blitcp/config.toml or BLITCP_UI; "
                                  "-q always wins."))
     copy_grp.add_argument("--no-color", action="store_true",
-                        help=_tr("The dashboard without colours (as "
-                                 "NO_COLOR)."))
+                        help=_tr("No colour anywhere in the output, as the "
+                                 "NO_COLOR variable does it."))
     copy_grp.add_argument("--no-verify", action="store_true",
                         help=_tr("Skip post-copy verification. A file "
                                  "cloned from the source (reflink) is still "
@@ -39259,7 +40101,10 @@ def _build_parser():
                         help="Fail the run when a source file's content differs "
                              "from the hash cache while its size and mtime did "
                              "not (possible media corruption). The file is not "
-                             "kept at the destination. Default: warn and copy.")
+                             "kept at the destination. Where the copy is a CoW "
+                             "clone (XFS reflink, btrfs, APFS) no bytes move, "
+                             "so under this flag the source is read once to "
+                             "hash it. Default: warn and copy.")
     copy_grp.add_argument("--strict-locks", action="store_true",
                         dest="strict_locks",
                         help="Fail the run when a large source file is open or "
@@ -39395,7 +40240,19 @@ def main():
     # A dashboard an earlier run in this process left open is that run's
     # (not a ×N destination's planning, which runs main() inside the run).
     if not _MULTI_PLAN.get("active"):
+        # Where each --dests-file destination came from: this run's own
+        # (refilled from the file a few lines below). Not cleared inside a
+        # ×N destination's planning, which re-enters main() with --dest
+        # and would leave the rest of the run with no provenance.
+        _DESTS_FILE_LINES.clear()
         _dash_close(None, report=False)
+        # What this run said about a cache it could not use: a later run in
+        # the same process (the GUI reuses the interpreter) gets its own
+        # note — but NOT each destination's planning pass, which re-enters
+        # main() and said the same locked cache once per destination
+        # (2026-12-07).
+        _CACHE_CORRUPT_SAID.clear()
+        _CACHE_BUSY_SAID.clear()
     # The ×N destination threads a run left blocked are that run's: a later
     # run in the process must not end it (cli_entry's os._exit).
     _DEST_LEFT_RUNNING.clear()
@@ -39458,6 +40315,20 @@ def main():
     # the next (per-run state, CLAUDE.md).
     global PROGRESS_JSON
     PROGRESS_JSON = bool(args.progress_json)
+    # --no-progress, or nothing watching: a bar is for a terminal, and a
+    # drawing of one in a log file or a cron mail is noise its reader cannot
+    # even see through. --progress-json asks for the stream instead and keeps
+    # its own; --progress asks for the bar and means it.
+    global NO_PROGRESS
+    NO_PROGRESS = bool(getattr(args, "no_progress", False)) or not (
+        _is_tty or PROGRESS_JSON or getattr(args, "progress", False))
+    if getattr(args, "no_color", False):
+        _color_off()
+    if NO_PROGRESS and not PROGRESS_JSON and not isinstance(
+            sys.stdout, _NoRedrawOut):
+        # No bars AND no redrawing, which is what the flag says and what
+        # output that is not a terminal has always promised.
+        sys.stdout = _NoRedrawOut(sys.stdout)
 
     # [ui] settings (blitcp_dashboard.resolve_ui). mode = "quiet" from the
     # file or BLITCP_UI is --quiet; a --ui on the command line beats it.
@@ -40231,14 +41102,7 @@ def main():
     if (not src_remote and not dst_remote and not args.no_dedup
             and not args.no_cache and not getattr(args, 'dry_run', False)):
         _makedirs_or_die(dst)
-        try:
-            dedup_db = DedupDB(dst)
-        except DedupDBTainted as e:
-            if _STRICT_CACHE:
-                _fail_strict_cache(e)
-            print(f"  {C.YELLOW}{e}{C.RESET}")
-        except Exception as e:
-            print(f"  {C.YELLOW}Warning: could not open hash cache: {e}{C.RESET}")
+        dedup_db = _open_dedup_db(dst)
 
     if dedup_db and getattr(args, 'index_existing', []):
         banner("Phase 1b — Indexing existing files")
@@ -40868,9 +41732,40 @@ def main():
                 # chose, so the strict resolution check stays on.
                 create_links(link_map, dst, fs_strategy=fs_strategy)
             if host_twins:
-                _link_matching_twins(
+                _twins = _link_matching_twins(
                     host_twins, dst, {e.rel for e in copy_entries},
                     fs_strategy=fs_strategy, renames=case_renames)
+                # A pull downloads everything and links the duplicates
+                # AFTERWARDS, so the plan's link_map is empty and these are
+                # the only links there are. Counting them from the plan
+                # reported "linked": 0 over 28 hardlinks on the disk
+                # (r2l:dedup, 2026-12-06). They are moved out of the copied
+                # list and into the link map, which is what the summary,
+                # the Data line, the audit record and --log all read.
+                if _twins.linked:
+                    _relinked = set(_twins.rels)
+                    _was_copied = {e.rel for e in copy_entries} & _relinked
+                    _was_linked = set(link_map or ()) & _relinked
+                    copy_entries = [e for e in copy_entries
+                                    if e.rel not in _relinked]
+                    link_map = dict(link_map or {})
+                    for _d in _twins.rels:
+                        link_map[_d] = host_twins.get(_d)
+                    saved_bytes += _twins.bytes_saved
+                    # A file this run SKIPPED (unchanged) and this pass
+                    # then relinked is not "skipped, untouched" any more:
+                    # it is a link. Every file is in exactly one bucket, so
+                    # leaving it in both printed "1 copied + 1 linked + 1
+                    # skipped = 3, not 2" and exited 1 over a copy that was
+                    # right — a re-run where the unchanged name is the one
+                    # the twins pass links (test_dedup_twins, pull,
+                    # 2026-12-07). Neither copied nor already linked means
+                    # skipped: those are the buckets there are.
+                    for _d in _relinked - _was_copied - _was_linked:
+                        if skipped_count > 0:
+                            skipped_count -= 1
+                            skipped_bytes = max(
+                                0, skipped_bytes - _twins.sizes.get(_d, 0))
 
             # Restore directory metadata (mode/times/owner). The remote tar
             # carries FILE modes but recreates directories at the default umask,
@@ -40935,8 +41830,15 @@ def main():
             if skipped_count:
                 print(f"  Skipped: {C.BOLD}{skipped_count}{C.RESET} unchanged files "
                       f"({C.GREEN}{fmt_size(skipped_bytes)}{C.RESET})")
-            print(f"  Data:    {C.BOLD}{fmt_size(_totals.bytes_written)}{C.RESET} downloaded"
-                  + (f" ({fmt_size(saved_bytes)} saved by dedup)" if saved_bytes > 0 else ""))
+            # "written", not "downloaded": a pull downloads every file and
+            # links the duplicates afterwards, so what landed is less than
+            # what crossed the wire, and this number — like the local
+            # flow's — is what the destination holds. The bytes the dedup
+            # spared the disk are named beside it.
+            print(f"  Data:    {C.BOLD}{fmt_size(_totals.bytes_written)}"
+                  f"{C.RESET} written"
+                  + (f" ({fmt_size(saved_bytes)} saved by dedup)"
+                     if saved_bytes > 0 else ""))
             print(f"  {_pad(_tr('Time:'), 11)}{C.BOLD}{fmt_time(elapsed)}{C.RESET}")
             _print_speed_line(speed, elapsed, _totals.bytes_written, _totals.copied, _totals.linked)
             _print_preserve_summary()

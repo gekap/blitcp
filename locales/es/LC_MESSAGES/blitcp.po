@@ -2019,6 +2019,15 @@ msgstr "{n} copiados en el host remoto (no admitió enlaces duros)"
 msgid "{opt} goes with --dest."
 msgstr "{opt} va con --dest."
 
+msgid "the hash cache at {p} is unreadable: {why}"
+msgstr "la caché de hashes en {p} no se puede leer: {why}"
+
+msgid "{n} file(s) at {dest} are not in the manifest"
+msgstr "{n} archivo(s) en {dest} no están en el manifiesto"
+
+msgid "{file} line {n}"
+msgstr "{file} línea {n}"
+
 msgid "Note: no deduplication for {dest}: {why}"
 msgstr "Nota: sin deduplicación para {dest}: {why}"
 
@@ -3131,8 +3140,8 @@ msgstr "Sincronizando el destino…"
 msgid "TO"
 msgstr "A"
 
-msgid "The dashboard without colours (as NO_COLOR)."
-msgstr "El dashboard sin colores (como NO_COLOR)."
+msgid "No colour anywhere in the output, as the NO_COLOR variable does it."
+msgstr "Sin color en toda la salida, como lo hace la variable NO_COLOR."
 
 msgid "all the time"
 msgstr "todo el tiempo"
@@ -3617,3 +3626,9 @@ msgstr "--ui dashboard necesita blitcp_dashboard.py junto a blitcp.py — obtén
 
 msgid "Write an ASC MHL generation (ascmhl/ and blitcp.xxh128) at each destination whose check found no fault, from the hashes this run already has (a local source, xxh128). What is skipped is decided as without it. Check a destination later, without the source, with --verify-manifest DEST."
 msgstr "Escribe una generación ASC MHL (ascmhl/ y blitcp.xxh128) en cada destino cuya verificación pasó, a partir de los hashes que esta ejecución ya tiene (un origen local, xxh128). Lo que se omite se decide igual que sin la opción. Para comprobar un destino más tarde, sin el origen: --verify-manifest DEST."
+
+msgid "! Verified the {n} of {a} {noun} that arrived{where} — {m} did not: this is not a complete copy"
+msgstr "! Verificados {n} de {a} {noun} que llegaron{where} — {m} no llegaron: esta no es una copia completa"
+
+msgid "! The {n} of {a} {noun} that arrived{where} are present, sizes match — content not compared; {m} did not arrive: this is not a complete copy"
+msgstr "! Los {n} de {a} {noun} que llegaron{where} están presentes y los tamaños coinciden — contenido no comparado; {m} no llegaron: esta no es una copia completa"

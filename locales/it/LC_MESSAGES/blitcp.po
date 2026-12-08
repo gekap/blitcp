@@ -2019,6 +2019,15 @@ msgstr "{n} copiati sull'host remoto (non ha accettato hard link)"
 msgid "{opt} goes with --dest."
 msgstr "{opt} va con --dest."
 
+msgid "the hash cache at {p} is unreadable: {why}"
+msgstr "la cache degli hash in {p} non è leggibile: {why}"
+
+msgid "{n} file(s) at {dest} are not in the manifest"
+msgstr "{n} file in {dest} non sono nel manifest"
+
+msgid "{file} line {n}"
+msgstr "{file} riga {n}"
+
 msgid "Note: no deduplication for {dest}: {why}"
 msgstr "Nota: nessuna deduplicazione per {dest}: {why}"
 
@@ -3130,8 +3139,8 @@ msgstr "Sincronizzazione della destinazione…"
 msgid "TO"
 msgstr "A"
 
-msgid "The dashboard without colours (as NO_COLOR)."
-msgstr "Il dashboard senza colori (come NO_COLOR)."
+msgid "No colour anywhere in the output, as the NO_COLOR variable does it."
+msgstr "Nessun colore in tutto l'output, come fa la variabile NO_COLOR."
 
 msgid "all the time"
 msgstr "tutto il tempo"
@@ -3616,3 +3625,9 @@ msgstr "--ui dashboard richiede blitcp_dashboard.py accanto a blitcp.py — otte
 
 msgid "Write an ASC MHL generation (ascmhl/ and blitcp.xxh128) at each destination whose check found no fault, from the hashes this run already has (a local source, xxh128). What is skipped is decided as without it. Check a destination later, without the source, with --verify-manifest DEST."
 msgstr "Scrive una generazione ASC MHL (ascmhl/ e blitcp.xxh128) in ogni destinazione la cui verifica è riuscita, dagli hash che questa esecuzione ha già (un'origine locale, xxh128). Cosa viene saltato si decide come senza l'opzione. Per controllare una destinazione più tardi, senza l'origine: --verify-manifest DEST."
+
+msgid "! Verified the {n} of {a} {noun} that arrived{where} — {m} did not: this is not a complete copy"
+msgstr "! Verificati {n} di {a} {noun} arrivati{where} — {m} non sono arrivati: questa non è una copia completa"
+
+msgid "! The {n} of {a} {noun} that arrived{where} are present, sizes match — content not compared; {m} did not arrive: this is not a complete copy"
+msgstr "! I {n} di {a} {noun} arrivati{where} sono presenti e le dimensioni corrispondono — contenuto non confrontato; {m} non sono arrivati: questa non è una copia completa"
