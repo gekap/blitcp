@@ -3632,3 +3632,18 @@ msgstr "! Επαληθεύτηκαν τα {n} από {a} {noun} που έφτα�
 
 msgid "! The {n} of {a} {noun} that arrived{where} are present, sizes match — content not compared; {m} did not arrive: this is not a complete copy"
 msgstr "! Τα {n} από {a} {noun} που έφτασαν{where} υπάρχουν, τα μεγέθη συμφωνούν — το περιεχόμενο δεν συγκρίθηκε· {m} δεν έφτασαν: αυτό δεν είναι πλήρες αντίγραφο"
+
+msgid "Error: Source '{s}' — no matching files or directory found"
+msgstr "Σφάλμα: Πηγή '{s}' — δεν βρέθηκαν αρχεία ή φάκελος που να ταιριάζουν"
+
+msgid "its saved connection could not be read"
+msgstr "δεν ήταν δυνατή η ανάγνωση της αποθηκευμένης σύνδεσής του"
+
+msgid "(missing)"
+msgstr "(λείπει)"
+
+msgid "and {n} more"
+msgstr "και {n} ακόμη"
+
+msgid "{dest}: no password given — the run goes on without it"
+msgstr "{dest}: δεν δόθηκε κωδικός — η εκτέλεση συνεχίζει χωρίς αυτόν τον προορισμό"

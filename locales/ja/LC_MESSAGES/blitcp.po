@@ -3630,3 +3630,18 @@ msgstr "! 到着した {a} {noun} のうち {n} を検証しました{where} —
 
 msgid "! The {n} of {a} {noun} that arrived{where} are present, sizes match — content not compared; {m} did not arrive: this is not a complete copy"
 msgstr "! 到着した {a} {noun} のうち {n} は存在しサイズも一致します{where} — 内容は未比較。{m} は到着せず: これは完全なコピーではありません"
+
+msgid "Error: Source '{s}' — no matching files or directory found"
+msgstr "エラー: コピー元 '{s}' — 一致するファイルまたはフォルダーが見つかりません"
+
+msgid "its saved connection could not be read"
+msgstr "保存された接続を読み取れませんでした"
+
+msgid "(missing)"
+msgstr "（欠落）"
+
+msgid "and {n} more"
+msgstr "ほか {n} 件"
+
+msgid "{dest}: no password given — the run goes on without it"
+msgstr "{dest}: パスワードが指定されていません — この宛先を除いて実行を続行します"

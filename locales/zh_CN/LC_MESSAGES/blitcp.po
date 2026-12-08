@@ -3629,3 +3629,18 @@ msgstr "! {a} 个{noun}中已到达并验证 {n} 个{where} — {m} 个未到达
 
 msgid "! The {n} of {a} {noun} that arrived{where} are present, sizes match — content not compared; {m} did not arrive: this is not a complete copy"
 msgstr "! {a} 个{noun}中已到达的 {n} 个均存在且大小一致{where} — 内容未比较；{m} 个未到达：这不是完整的副本"
+
+msgid "Error: Source '{s}' — no matching files or directory found"
+msgstr "错误：源 '{s}' — 未找到匹配的文件或目录"
+
+msgid "its saved connection could not be read"
+msgstr "无法读取它已保存的连接"
+
+msgid "(missing)"
+msgstr "（缺失）"
+
+msgid "and {n} more"
+msgstr "另外 {n} 个"
+
+msgid "{dest}: no password given — the run goes on without it"
+msgstr "{dest}：未提供密码 — 运行将继续，但不包括该目标"

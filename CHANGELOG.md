@@ -1,6 +1,6 @@
 # Changelog
 
-## 4.4.1 — 2026-12-07
+## 4.4.1 — 2026-12-08
 
 A fix release over 4.4.0: no new option, no change to the command line a
 script already runs. Every line below is something the previous release

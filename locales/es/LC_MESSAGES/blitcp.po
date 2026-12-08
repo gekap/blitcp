@@ -3632,3 +3632,18 @@ msgstr "! Verificados {n} de {a} {noun} que llegaron{where} — {m} no llegaron:
 
 msgid "! The {n} of {a} {noun} that arrived{where} are present, sizes match — content not compared; {m} did not arrive: this is not a complete copy"
 msgstr "! Los {n} de {a} {noun} que llegaron{where} están presentes y los tamaños coinciden — contenido no comparado; {m} no llegaron: esta no es una copia completa"
+
+msgid "Error: Source '{s}' — no matching files or directory found"
+msgstr "Error: Origen '{s}' — no se encontraron archivos ni carpeta que coincidan"
+
+msgid "its saved connection could not be read"
+msgstr "no se pudo leer su conexión guardada"
+
+msgid "(missing)"
+msgstr "(falta)"
+
+msgid "and {n} more"
+msgstr "y {n} más"
+
+msgid "{dest}: no password given — the run goes on without it"
+msgstr "{dest}: no se indicó contraseña — la ejecución continúa sin este destino"
